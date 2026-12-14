@@ -1,5 +1,7 @@
 package com.museai.container.ui
 
+import android.graphics.BitmapFactory
+
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -10,8 +12,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -33,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -84,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -101,7 +106,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.util.Locale
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -121,7 +128,6 @@ fun AccountSwitcherScreen(
     selectedHomeTab: HomeTab,
     selectedFilter: AccountFilter,
     telemetry: HomeTelemetry,
-    dailyActivity: List<DailyActivityPoint>,
     warmAccountIds: Set<String>,
     cookieAccountIds: Set<String>,
     onHomeTabSelected: (HomeTab) -> Unit,
@@ -195,7 +201,6 @@ fun AccountSwitcherScreen(
                     HomeTab.MONITOR -> MonitorPage(
                         accounts = accounts,
                         telemetry = telemetry,
-                        dailyActivity = dailyActivity,
                         warmAccountIds = warmAccountIds,
                         cookieAccountIds = cookieAccountIds,
                         onRefreshTelemetry = onRefreshTelemetry,
@@ -360,6 +365,17 @@ private fun AccountsPage(
 
     var frontIndex by remember { mutableIntStateOf(0) }
     val haptic = LocalHapticFeedback.current
+    val mascotWobble = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4_200L)
+            mascotWobble.animateTo(1f, tween(durationMillis = 150))
+            mascotWobble.animateTo(-0.75f, tween(durationMillis = 180))
+            mascotWobble.animateTo(0.5f, tween(durationMillis = 150))
+            mascotWobble.animateTo(0f, tween(durationMillis = 240))
+        }
+    }
 
     LaunchedEffect(filteredAccounts.size) {
         if (filteredAccounts.isEmpty()) {
@@ -410,6 +426,12 @@ private fun AccountsPage(
                             modifier = Modifier
                                 .height(44.dp)
                                 .width(88.dp)
+                                .graphicsLayer {
+                                    val pulse = abs(mascotWobble.value)
+                                    scaleX = 1f + pulse * 0.04f
+                                    scaleY = 1f - pulse * 0.02f
+                                    rotationZ = mascotWobble.value * 1.7f
+                                }
                         )
 
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -607,7 +629,7 @@ private fun AccountsPage(
                         color = MuseColors.TextMuted
                     )
                     Text(
-                        text = "Geser kartu ke atas atau ketuk",
+                        text = "Geser kartu ke kiri atau kanan",
                         style = MaterialTheme.typography.bodySmall,
                         color = MuseColors.TextMuted
                     )
@@ -670,14 +692,25 @@ private fun SwipeableAccountCardDeck(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val dragY = remember { Animatable(0f) }
+    val dragX = remember { Animatable(0f) }
     val density = LocalDensity.current
-    val swipeThresholdPx = with(density) { 54.dp.toPx() }
-    val throwDistancePx = with(density) { 170.dp.toPx() }
+    val swipeThresholdPx = with(density) { 58.dp.toPx() }
+    val throwDistancePx = with(density) { 360.dp.toPx() }
+    val sideShiftPx = with(density) { 96.dp.toPx() }
 
     val frontAccount = accounts[frontIndex]
     val (frontStartColor, frontEndColor) = cardGradientColors(frontAccount.accentId)
-    val visibleDepth = minOf(accounts.size, 3)
+    val prevIndex = if (accounts.size > 1) (frontIndex - 1 + accounts.size) % accounts.size else -1
+    val nextIndex = if (accounts.size > 2) {
+        (frontIndex + 1) % accounts.size
+    } else if (accounts.size == 2) {
+        (frontIndex + 1) % accounts.size
+    } else {
+        -1
+    }
+
+    val dragProgress = (abs(dragX.value) / swipeThresholdPx).coerceIn(0f, 1f)
+    val draggingLeft = dragX.value < 0f
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -686,124 +719,156 @@ private fun SwipeableAccountCardDeck(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(258.dp),
-            contentAlignment = Alignment.BottomCenter
+                .height(338.dp),
+            contentAlignment = Alignment.Center
         ) {
-            // Soft blurred ambient gradient shadow beneath the front card (matches reference glow)
+            // Subtle colored glow under the active center card
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.84f)
-                    .height(64.dp)
-                    .offset(y = 10.dp)
+                    .width(210.dp)
+                    .height(54.dp)
+                    .align(Alignment.BottomCenter)
+                    .offset(y = (-8).dp)
                     .blur(26.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                frontStartColor.copy(alpha = 0.45f),
-                                frontEndColor.copy(alpha = 0.45f)
+                                frontStartColor.copy(alpha = 0.36f),
+                                frontEndColor.copy(alpha = 0.36f)
                             )
                         )
                     )
             )
 
-            // Draw stacked cards from back-most to front (depth = 2, 1, 0)
-            for (depth in (visibleDepth - 1) downTo 0) {
-                val accountIndex = (frontIndex + depth) % accounts.size
-                val account = accounts[accountIndex]
-                val isFront = depth == 0
-                val isWarm = account.id in warmAccountIds
-                val dragProgress = (abs(dragY.value) / swipeThresholdPx).coerceIn(0f, 1f)
-
-                val baseOffsetY = (-depth * 22).dp
-                val animatedOffsetY = if (isFront) 0.dp else baseOffsetY + (18.dp * dragProgress)
-                val baseScale = 1f - (depth * 0.065f)
-                val animatedScale = if (isFront) {
-                    1f - (0.04f * dragProgress)
-                } else {
-                    baseScale + (0.055f * dragProgress)
-                }
-
+            // Left tilted peeking card (previous account, shown when 3+ accounts)
+            if (accounts.size >= 3 && prevIndex >= 0) {
+                val leftAccount = accounts[prevIndex]
+                val focusBoost = if (!draggingLeft) dragProgress else 0f
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(206.dp)
-                        .offset(y = animatedOffsetY)
-                        .offset {
-                            if (isFront) IntOffset(0, dragY.value.roundToInt()) else IntOffset.Zero
-                        }
+                        .width(232.dp)
+                        .height(302.dp)
                         .graphicsLayer {
-                            scaleX = animatedScale
-                            scaleY = animatedScale
-                            if (isFront) {
-                                alpha = (1f - (abs(dragY.value) / (throwDistancePx * 1.4f))).coerceIn(0.35f, 1f)
-                            }
+                            translationX = -sideShiftPx + (sideShiftPx * 0.28f * focusBoost)
+                            translationY = (14f - 6f * focusBoost) * density.density
+                            rotationZ = -8f + (3.5f * focusBoost)
+                            val s = 0.87f + (0.06f * focusBoost)
+                            scaleX = s
+                            scaleY = s
+                            alpha = 0.92f + (0.08f * focusBoost)
                         }
-                        .then(
-                            if (isFront && accounts.size > 1) {
-                                Modifier.pointerInput(frontIndex, accounts.size) {
-                                    detectVerticalDragGestures(
-                                        onDragEnd = {
-                                            scope.launch {
-                                                val current = dragY.value
-                                                when {
-                                                    current < -swipeThresholdPx -> {
-                                                        dragY.animateTo(-throwDistancePx, tween(120))
-                                                        onSwipeNext()
-                                                        dragY.snapTo(0f)
-                                                    }
-                                                    current > swipeThresholdPx -> {
-                                                        dragY.animateTo(throwDistancePx, tween(120))
-                                                        onSwipePrev()
-                                                        dragY.snapTo(0f)
-                                                    }
-                                                    else -> {
-                                                        dragY.animateTo(
-                                                            0f,
-                                                            spring(
-                                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                                stiffness = Spring.StiffnessMedium
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            scope.launch {
-                                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
-                                            }
-                                        }
-                                    ) { change, dragAmount ->
-                                        change.consume()
-                                        scope.launch {
-                                            val clamped = (dragY.value + dragAmount).coerceIn(-throwDistancePx, throwDistancePx)
-                                            dragY.snapTo(clamped)
-                                        }
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
                 ) {
                     WalletAccountCard(
-                        account = account,
-                        isFront = isFront,
-                        isWarmInRam = isWarm,
-                        onCardClick = {
-                            if (isFront) {
-                                onInspectFront(account)
-                            } else {
-                                onSelectIndex(accountIndex)
-                            }
-                        },
-                        onEnterClick = { onEnterAccount(account) },
-                        onAvatarClick = {
-                            if (isFront) onEditAvatar(account) else onSelectIndex(accountIndex)
-                        }
+                        account = leftAccount,
+                        isFront = false,
+                        isWarmInRam = leftAccount.id in warmAccountIds,
+                        onCardClick = { onSelectIndex(prevIndex) },
+                        onEnterClick = { onSelectIndex(prevIndex) },
+                        onAvatarClick = { onSelectIndex(prevIndex) }
                     )
                 }
+            }
+
+            // Right tilted peeking card (next account, shown when 2+ accounts)
+            if (nextIndex >= 0) {
+                val rightAccount = accounts[nextIndex]
+                val focusBoost = if (draggingLeft) dragProgress else 0f
+                Box(
+                    modifier = Modifier
+                        .width(232.dp)
+                        .height(302.dp)
+                        .graphicsLayer {
+                            translationX = sideShiftPx - (sideShiftPx * 0.28f * focusBoost)
+                            translationY = (16f - 6f * focusBoost) * density.density
+                            rotationZ = 8f - (3.5f * focusBoost)
+                            val s = 0.87f + (0.06f * focusBoost)
+                            scaleX = s
+                            scaleY = s
+                            alpha = 0.92f + (0.08f * focusBoost)
+                        }
+                ) {
+                    WalletAccountCard(
+                        account = rightAccount,
+                        isFront = false,
+                        isWarmInRam = rightAccount.id in warmAccountIds,
+                        onCardClick = { onSelectIndex(nextIndex) },
+                        onEnterClick = { onSelectIndex(nextIndex) },
+                        onAvatarClick = { onSelectIndex(nextIndex) }
+                    )
+                }
+            }
+
+            // Center active foreground card with horizontal left/right swipe
+            Box(
+                modifier = Modifier
+                    .width(252.dp)
+                    .height(322.dp)
+                    .offset { IntOffset(dragX.value.roundToInt(), 0) }
+                    .graphicsLayer {
+                        val tilt = (dragX.value / swipeThresholdPx).coerceIn(-1.6f, 1.6f) * 6.5f
+                        rotationZ = tilt
+                        val s = 1f - (0.035f * dragProgress)
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - (abs(dragX.value) / (throwDistancePx * 1.45f))).coerceIn(0.35f, 1f)
+                    }
+                    .then(
+                        if (accounts.size > 1) {
+                            Modifier.pointerInput(frontIndex, accounts.size) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        scope.launch {
+                                            val current = dragX.value
+                                            when {
+                                                current < -swipeThresholdPx -> {
+                                                    dragX.animateTo(-throwDistancePx, tween(175))
+                                                    onSwipeNext()
+                                                    dragX.snapTo(0f)
+                                                }
+                                                current > swipeThresholdPx -> {
+                                                    dragX.animateTo(throwDistancePx, tween(175))
+                                                    onSwipePrev()
+                                                    dragX.snapTo(0f)
+                                                }
+                                                else -> {
+                                                    dragX.animateTo(
+                                                        0f,
+                                                        spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMedium
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                        }
+                                    }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    scope.launch {
+                                        val clamped = (dragX.value + dragAmount).coerceIn(-throwDistancePx, throwDistancePx)
+                                        dragX.snapTo(clamped)
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                WalletAccountCard(
+                    account = frontAccount,
+                    isFront = true,
+                    isWarmInRam = frontAccount.id in warmAccountIds,
+                    onCardClick = { onInspectFront(frontAccount) },
+                    onEnterClick = { onEnterAccount(frontAccount) },
+                    onAvatarClick = { onEditAvatar(frontAccount) }
+                )
             }
         }
 
@@ -811,7 +876,7 @@ private fun SwipeableAccountCardDeck(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp),
+                .padding(top = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -878,6 +943,34 @@ private fun SwipeableAccountCardDeck(
     }
 }
 
+private fun topRightNotchedShape(
+    cornerRadiusPx: Float,
+    notchSizePx: Float,
+    outerFilletPx: Float,
+    innerRadiusPx: Float
+): GenericShape = GenericShape { size, _ ->
+    val w = size.width
+    val h = size.height
+    val r = cornerRadiusPx.coerceAtMost(minOf(w, h) * 0.25f)
+    val n = notchSizePx.coerceAtMost(minOf(w, h) * 0.45f)
+    val f = outerFilletPx.coerceAtMost(n * 0.45f)
+    val nr = innerRadiusPx.coerceAtMost(n * 0.55f)
+
+    moveTo(0f, r)
+    quadraticTo(0f, 0f, r, 0f)
+    lineTo(w - n - f, 0f)
+    quadraticTo(w - n, 0f, w - n, f)
+    lineTo(w - n, n - nr)
+    quadraticTo(w - n, n, w - n + nr, n)
+    lineTo(w - f, n)
+    quadraticTo(w, n, w, n + f)
+    lineTo(w, h - r)
+    quadraticTo(w, h, w - r, h)
+    lineTo(r, h)
+    quadraticTo(0f, h, 0f, h - r)
+    close()
+}
+
 @Composable
 private fun WalletAccountCard(
     account: MuseAccount,
@@ -887,227 +980,410 @@ private fun WalletAccountCard(
     onEnterClick: () -> Unit,
     onAvatarClick: () -> Unit
 ) {
+    val density = LocalDensity.current
     val (gradStart, gradEnd) = cardGradientColors(account.accentId)
+    val notchShape = remember(density) {
+        with(density) {
+            topRightNotchedShape(
+                cornerRadiusPx = 20.dp.toPx(),
+                notchSizePx = 56.dp.toPx(),
+                outerFilletPx = 13.dp.toPx(),
+                innerRadiusPx = 22.dp.toPx()
+            )
+        }
+    }
+
     val quota = account.usageQuota
-    val weeklyText = quota?.weeklyUsedPercent?.let { used ->
-        "Sisa ${(100 - used).coerceIn(0, 100)}% • Weekly"
-    } ?: "Ketuk kartu utk cek token"
-    val subLine = when {
-        quota?.additionalLeftText?.isNotEmpty() == true -> "Extra: ${quota.additionalLeftText}"
-        quota?.weeklyResetText?.isNotEmpty() == true -> "Reset ${quota.weeklyResetText}"
-        account.unreadCount > 0 -> "${account.unreadCount} pesan masuk"
-        account.pendingApprovalsCount > 0 -> "${account.pendingApprovalsCount} approval menunggu"
+    val weeklyRemainPct = quota?.weeklyUsedPercent?.let { (100 - it).coerceIn(0, 100) }
+    val badgeText = when {
+        account.unreadCount > 0 -> "${account.unreadCount} pesan baru"
+        account.sessionExpired -> "Login ulang"
+        isWarmInRam -> "RAM Aktif"
+        account.status == AccountStatus.ACTIVE -> "Siap"
+        else -> "Standby"
+    }
+    val rightSubtitle = when {
         !account.detectedName.isNullOrBlank() -> account.detectedName
-        else -> "${account.openCount}x dibuka • ${account.lastOpenedText}"
+        quota?.weeklyResetText?.isNotBlank() == true -> "Reset ${quota.weeklyResetText}"
+        else -> account.lastOpenedText
     }
 
     Surface(
         onClick = onCardClick,
-        shape = RoundedCornerShape(24.dp),
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-        shadowElevation = if (isFront) 6.dp else 1.dp,
+        shape = RoundedCornerShape(28.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+        shadowElevation = if (isFront) 14.dp else 4.dp,
         modifier = Modifier.fillMaxSize()
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = listOf(gradStart, gradEnd)
-                    )
-                )
+                .padding(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Subtle watermark typography (inspired by "SB" on the reference card)
-            Text(
-                text = account.initials,
-                style = MaterialTheme.typography.displaySmall.copy(
-                    fontSize = 86.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-3).sp
-                ),
-                color = Color.White.copy(alpha = 0.14f),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 14.dp, bottom = 22.dp)
-            )
-
-            // Top card content: Avatar + Name + Live badge
-            Row(
+            // Top gradient card panel with top-right concave notch cradling circular profile photo
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .clickable(onClick = onAvatarClick),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .clip(notchShape)
+                        .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
                 ) {
-                    AccountAvatar(
-                        account = account,
-                        size = 44.dp,
-                        showLiveDot = isWarmInRam
+                    // Subtle ambient highlight & initials watermark (no cover photo)
+                    Box(
+                        modifier = Modifier
+                            .size(130.dp)
+                            .align(Alignment.BottomStart)
+                            .offset(x = (-28).dp, y = 26.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
                     )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
                     Text(
-                        text = account.label,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                        text = account.initials,
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontSize = 84.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-3).sp
                         ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset(x = (-10).dp, y = (-6).dp)
                     )
-                    Text(
-                        text = if (isWarmInRam) "Aktif di RAM • muse.ai" else "muse.ai",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                        maxLines = 1
-                    )
-                }
 
-                if (account.unreadCount > 0) {
+                    // Top-left frosted status pill (matches "Top rated" pill in reference)
                     Surface(
                         shape = CircleShape,
-                        color = MuseColors.StatusDanger,
-                        border = BorderStroke(1.5.dp, Color.White)
+                        color = if (account.unreadCount > 0 || account.sessionExpired) {
+                            MuseColors.StatusDanger
+                        } else {
+                            Color.Black.copy(alpha = 0.28f)
+                        },
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MarkChatUnread,
-                                contentDescription = "${account.unreadCount} pesan baru",
-                                tint = Color.White,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            if (account.unreadCount > 0) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MarkChatUnread,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                             Text(
-                                text = "${account.unreadCount}",
+                                text = badgeText,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.SemiBold
                                 ),
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1
                             )
                         }
                     }
-                } else if (isWarmInRam) {
+
+                    // Bottom token/quota glass bar inside gradient panel
                     Surface(
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.22f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Black.copy(alpha = 0.24f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(10.dp)
                     ) {
-                        Text(
-                            text = "AKTIF",
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (weeklyRemainPct != null) "Weekly tersisa $weeklyRemainPct%" else "Ketuk kartu cek kuota",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                quota?.additionalLeftText?.takeIf { it.isNotBlank() }?.let { extra ->
+                                    Text(
+                                        text = extra,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (weeklyRemainPct != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.24f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(weeklyRemainPct / 100f)
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Top-right corner circular profile avatar sitting cleanly inside the white notch
+                Surface(
+                    onClick = onAvatarClick,
+                    shape = CircleShape,
+                    color = Color(0xFF17191E),
+                    border = BorderStroke(2.dp, Color.White),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AccountAvatar(
+                            account = account,
+                            size = 44.dp,
+                            showLiveDot = isWarmInRam
                         )
                     }
                 }
             }
 
-            // Frosted blur lower strip (matching the reference VISA card's blurred glass lower band)
-            Box(
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Bottom white card caption row (Title left, subtitle right - matching reference)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(78.dp)
-                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Blurred frosted backdrop layer
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(18.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.30f),
-                                    gradEnd.copy(alpha = 0.35f),
-                                    Color.White.copy(alpha = 0.24f)
-                                )
-                            )
-                        )
+                Text(
+                    text = account.label,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MuseColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                // Crisp frosted tint + top hairline
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.16f))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = rightSubtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MuseColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.32f),
-                    thickness = 1.dp,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
+            }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Full-width dark pill CTA button (matching "Book Now" pill in reference)
+            Surface(
+                onClick = onEnterClick,
+                shape = CircleShape,
+                color = Color(0xFF1A1B1F),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = weeklyText,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = subLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.88f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Dedicated Enter button (only this opens the account directly)
-                    Surface(
-                        onClick = onEnterClick,
-                        shape = CircleShape,
-                        color = Color.White,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.NorthEast,
-                                contentDescription = "Masuk ${account.label}",
-                                tint = MuseColors.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Masuk Akun",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.NorthEast,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
         }
     }
 }
 
+@Composable
+private fun AccountDetailsPanel(
+    account: MuseAccount,
+    isWarmInRam: Boolean,
+    onEnterAccount: () -> Unit,
+    onEditAvatar: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val weeklyRemaining = account.usageQuota?.weeklyUsedPercent?.let { used ->
+        "Sisa ${(100 - used).coerceIn(0, 100)}%"
+    } ?: "Belum sync"
+    val additionalUsedPercent = account.usageQuota?.additionalUsedPercent
+    val extraQuota = account.usageQuota?.additionalLeftText?.takeIf { it.isNotBlank() }
+        ?: additionalUsedPercent?.let { "Sisa ${(100 - it).coerceIn(0, 100)}%" }
+        ?: "—"
+    val activity = when {
+        account.unreadCount > 0 -> "${account.unreadCount} pesan baru"
+        account.pendingApprovalsCount > 0 -> "${account.pendingApprovalsCount} perlu ditinjau"
+        else -> "${account.openCount}x dibuka"
+    }
+    val status = when {
+        account.sessionExpired -> "Sesi berakhir · masuk ulang diperlukan"
+        isWarmInRam -> "Sesi aktif di latar belakang"
+        account.status == AccountStatus.ACTIVE -> "Siap dibuka di Muse.ai"
+        else -> "Standby · belum aktif"
+    }
+
+    EditorialCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = MuseColors.SurfaceWhite,
+        borderColor = MuseColors.BorderSubtle,
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountAvatar(
+                    account = account,
+                    size = 48.dp,
+                    showLiveDot = isWarmInRam,
+                    modifier = Modifier.clickable(onClick = onEditAvatar)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = account.label,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MuseColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = account.detectedName?.takeIf { it.isNotBlank() } ?: account.lastOpenedText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MuseColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (account.sessionExpired) MuseColors.StatusDangerText else MuseColors.StatusLiveText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    onClick = onEnterAccount,
+                    shape = CircleShape,
+                    color = MuseColors.Accent
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Masuk",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.NorthEast,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MuseColors.BorderSubtle)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AccountDetailCell("Weekly", weeklyRemaining, Modifier.weight(1f))
+                AccountDetailCell("Additional", extraQuota, Modifier.weight(1f))
+                AccountDetailCell("Aktivitas", activity, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountDetailCell(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MuseColors.SurfaceSoft)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MuseColors.TextMuted,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MuseColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
 @Composable
 private fun CompactMiniAccountTile(
     account: MuseAccount,
@@ -1560,7 +1836,7 @@ private fun EditorialBottomNavBar(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = MuseColors.NavBarBg,
-        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
         shadowElevation = 8.dp
     ) {
         Row(

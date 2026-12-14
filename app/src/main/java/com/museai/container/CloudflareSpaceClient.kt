@@ -3,13 +3,19 @@ package com.museai.container
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.SecureRandom
+import javax.net.ssl.SSLException
 
 @Immutable
 data class SpaceConfig(
@@ -117,8 +123,8 @@ internal class CloudflareSpaceClient(context: Context) {
     }
 
     suspend fun testHealth(config: SpaceConfig): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(config.isConfigured) { "Masukkan URL Cloudflare Worker (https://...)" }
+        runSafeNetwork("Gagal terhubung ke ruang grup") {
+            require(config.isConfigured) { "Layanan ruang grup belum siap" }
             val encodedRoom = URLEncoder.encode(config.normalizedRoom, "UTF-8")
             val endpoint = "${config.normalizedBaseUrl}/api/health?room=$encodedRoom"
             val conn = openConnection(endpoint, "GET", config.token)
@@ -142,8 +148,8 @@ internal class CloudflareSpaceClient(context: Context) {
 
     suspend fun fetchMessages(config: SpaceConfig, afterId: Long = 0L): Result<List<SpaceMessage>> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                require(config.isConfigured) { "URL Space belum diatur" }
+            runSafeNetwork("Gagal memuat pesan grup", retryOnce = true) {
+                require(config.isConfigured) { "Layanan ruang grup belum siap" }
                 val encodedRoom = URLEncoder.encode(config.normalizedRoom, "UTF-8")
                 val endpoint = "${config.normalizedBaseUrl}/api/messages?room=$encodedRoom&after=$afterId&limit=100"
                 val conn = openConnection(endpoint, "GET", config.token)
@@ -175,8 +181,8 @@ internal class CloudflareSpaceClient(context: Context) {
         mentions: List<String>,
         role: String = "user"
     ): Result<SpaceMessage> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(config.isConfigured) { "URL Space belum diatur" }
+        runSafeNetwork("Gagal mengirim pesan ke grup", retryOnce = true) {
+            require(config.isConfigured) { "Layanan ruang grup belum siap" }
             val endpoint = "${config.normalizedBaseUrl}/api/messages"
             val conn = openConnection(endpoint, "POST", config.token).apply {
                 doOutput = true
@@ -208,8 +214,8 @@ internal class CloudflareSpaceClient(context: Context) {
     }
 
     suspend fun deleteMessage(config: SpaceConfig, messageId: Long): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(config.isConfigured) { "URL Space belum diatur" }
+        runSafeNetwork("Gagal menghapus pesan") {
+            require(config.isConfigured) { "Layanan ruang grup belum siap" }
             val encodedRoom = URLEncoder.encode(config.normalizedRoom, "UTF-8")
             val endpoint = "${config.normalizedBaseUrl}/api/messages?room=$encodedRoom&id=$messageId"
             val conn = openConnection(endpoint, "DELETE", config.token)
@@ -227,8 +233,8 @@ internal class CloudflareSpaceClient(context: Context) {
     }
 
     suspend fun clearRoom(config: SpaceConfig): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(config.isConfigured) { "URL Space belum diatur" }
+        runSafeNetwork("Gagal membersihkan ruang grup") {
+            require(config.isConfigured) { "Layanan ruang grup belum siap" }
             val encodedRoom = URLEncoder.encode(config.normalizedRoom, "UTF-8")
             val endpoint = "${config.normalizedBaseUrl}/api/messages?room=$encodedRoom"
             val conn = openConnection(endpoint, "DELETE", config.token)
@@ -243,6 +249,59 @@ internal class CloudflareSpaceClient(context: Context) {
                 conn.disconnect()
             }
         }
+    }
+
+    private suspend fun <T> runSafeNetwork(
+        fallbackMessage: String,
+        retryOnce: Boolean = false,
+        block: () -> T
+    ): Result<T> {
+        var lastError: Throwable? = null
+        val attempts = if (retryOnce) 2 else 1
+        for (attempt in 1..attempts) {
+            try {
+                return Result.success(block())
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < attempts && t is IOException) {
+                    delay(850L)
+                } else {
+                    break
+                }
+            }
+        }
+        return Result.failure(IllegalStateException(formatUserFacingError(lastError, fallbackMessage)))
+    }
+
+    private fun formatUserFacingError(err: Throwable?, fallback: String): String {
+        if (err == null) return fallback
+        return when (err) {
+            is UnknownHostException ->
+                "Koneksi ruang grup terputus atau DNS operator sedang gangguan. Coba ganti jaringan atau aktifkan DNS Pribadi (dns.google)."
+            is SocketTimeoutException ->
+                "Koneksi ke server grup terlalu lama (timeout). Periksa internet lalu coba lagi."
+            is ConnectException, is SSLException ->
+                "Tidak dapat terhubung ke server grup. Periksa koneksi internet Anda."
+            is IOException ->
+                "Gangguan jaringan saat menghubungi server grup. Coba lagi sebentar."
+            else -> {
+                val raw = err.localizedMessage?.trim().orEmpty()
+                if (raw.isEmpty()) return fallback
+                sanitizeMessage(raw, fallback)
+            }
+        }
+    }
+
+    private fun sanitizeMessage(raw: String, fallback: String): String {
+        val lower = raw.lowercase()
+        if (lower.contains("unable to resolve host") || lower.contains("no address associated")) {
+            return "Koneksi ruang grup terputus atau DNS operator sedang gangguan. Coba ganti jaringan atau aktifkan DNS Pribadi (dns.google)."
+        }
+        val stripped = raw
+            .replace(URL_REDACT_REGEX, "[server]")
+            .replace(HOST_REDACT_REGEX, "[server]")
+            .trim()
+        return stripped.ifBlank { fallback }
     }
 
     fun buildAgentInstructionPrompt(config: SpaceConfig, member: RoomMember): String {
@@ -325,6 +384,8 @@ internal class CloudflareSpaceClient(context: Context) {
         private const val KEY_ROOM_NAME = "room_name"
         private const val KEY_TOKEN = "token"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private val URL_REDACT_REGEX = Regex("https?://[^\\s\"']+", RegexOption.IGNORE_CASE)
+        private val HOST_REDACT_REGEX = Regex("\\b[a-z0-9-]+(?:\\.[a-z0-9-]+)+\\.(?:dev|com|net|org|io|app|id)\\b", RegexOption.IGNORE_CASE)
 
         private fun decodeObfuscated(cipherHex: String, maskHex: String): String {
             if (cipherHex.isBlank() || maskHex.isBlank() || cipherHex.length % 2 != 0 || maskHex.length % 2 != 0) {

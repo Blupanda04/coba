@@ -1,8 +1,5 @@
 package com.museai.container.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +42,6 @@ import androidx.compose.ui.unit.sp
 fun MonitorPage(
     accounts: List<MuseAccount>,
     telemetry: HomeTelemetry,
-    dailyActivity: List<DailyActivityPoint>,
     warmAccountIds: Set<String>,
     cookieAccountIds: Set<String> = emptySet(),
     onRefreshTelemetry: () -> Unit,
@@ -57,7 +53,6 @@ fun MonitorPage(
     onResetSession: (MuseAccount) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val weekTotal = remember(dailyActivity) { dailyActivity.sumOf { it.count } }
     val syncedCount = remember(accounts) { accounts.count { it.usageQuota != null } }
 
     LazyColumn(
@@ -163,59 +158,6 @@ fun MonitorPage(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // Card 2: Aktivitas 7 Hari
-        item(key = "activity_card", contentType = "activity") {
-            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
-                EditorialCard(
-                    shape = RoundedCornerShape(24.dp),
-                    containerColor = MuseColors.SurfaceWhite,
-                    borderColor = MuseColors.BorderSubtle
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Ringkasan Mingguan",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MuseColors.TextMuted
-                                )
-                                Text(
-                                    text = "Aktivitas 7 Hari",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MuseColors.TextPrimary
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = MuseColors.AccentSoft
-                            ) {
-                                Text(
-                                    text = "$weekTotal sesi",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MuseColors.AccentText,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-
-                        CapsuleBarChart(dailyActivity = dailyActivity)
                     }
                 }
             }
@@ -523,82 +465,6 @@ private fun DotMetricColumn(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun CapsuleBarChart(dailyActivity: List<DailyActivityPoint>) {
-    val maxCount = dailyActivity.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
-    val barPalette = listOf(
-        MuseColors.BarViolet,
-        MuseColors.BarBlue,
-        MuseColors.BarOlive,
-        MuseColors.BarOchre,
-        MuseColors.BarOrange
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        dailyActivity.forEachIndexed { index, point ->
-            val isToday = index == dailyActivity.lastIndex
-            val fraction = if (point.count == 0) 0.16f else (point.count.toFloat() / maxCount).coerceIn(0.26f, 1f)
-            val animatedHeight by animateFloatAsState(
-                targetValue = fraction,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-                label = "capsule_bar_$index"
-            )
-            val barColor = when {
-                point.count == 0 -> MuseColors.SurfaceMuted
-                isToday -> MuseColors.BarOrange
-                else -> barPalette[index % barPalette.size]
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(132.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MuseColors.SurfaceSoft),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(animatedHeight)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(barColor),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        Text(
-                            text = "${point.count}",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = if (point.count > 0) Color.White else MuseColors.TextMuted,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = point.dayLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.sp,
-                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium
-                    ),
-                    color = if (isToday) MuseColors.TextPrimary else MuseColors.TextMuted,
-                    maxLines = 1
-                )
-            }
         }
     }
 }

@@ -884,7 +884,8 @@ private fun SpaceMessageBubble(
     if (isUser) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = MuseColors.Accent,
+            color = Color(0xFF1E1D1B),
+            border = BorderStroke(1.dp, Color(0xFF2E2C28)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -899,7 +900,7 @@ private fun SpaceMessageBubble(
                     Text(
                         text = message.sender,
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = Color(0xFFD6D2C9),
                         modifier = Modifier.weight(1f)
                     )
                     Row(
@@ -910,7 +911,7 @@ private fun SpaceMessageBubble(
                             Text(
                                 text = timeText,
                                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = Color(0xFFA6A198)
                             )
                         }
                         Box {

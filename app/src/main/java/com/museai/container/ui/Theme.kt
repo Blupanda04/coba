@@ -50,32 +50,32 @@ import java.io.File
  * and deep obsidian bottom navigation bar (#111113).
  */
 object MuseColors {
-    // Clean airy light surfaces (inspired by SBANK / Cards reference)
-    val CanvasBg = Color(0xFFF4F6FA)
+    // Warm, airy surfaces inspired by the commerce reference
+    val CanvasBg = Color(0xFFF6F5F1)
     val SurfaceWhite = Color(0xFFFFFFFF)
-    val SurfaceSoft = Color(0xFFEEF1F7)
-    val SurfaceMuted = Color(0xFFE1E6F0)
+    val SurfaceSoft = Color(0xFFF0EFEA)
+    val SurfaceMuted = Color(0xFFE8E6DF)
 
     // Borders
-    val BorderSubtle = Color(0xFFE7EBF3)
-    val BorderStrong = Color(0xFFD2D8E4)
+    val BorderSubtle = Color(0xFFE8E5DD)
+    val BorderStrong = Color(0xFFD7D3CA)
 
-    // Text hierarchy (WCAG AA+ on White & Ice Canvas)
-    val TextPrimary = Color(0xFF141519)
-    val TextSecondary = Color(0xFF565C6B)
-    val TextMuted = Color(0xFF6B7282)
+    // Text hierarchy
+    val TextPrimary = Color(0xFF171717)
+    val TextSecondary = Color(0xFF5D5A54)
+    val TextMuted = Color(0xFF827F78)
 
-    // Primary Cobalt Accent (matching reference Cards / Overview blue)
-    val Accent = Color(0xFF2D7FF9)
-    val AccentSoft = Color(0xFFEAF2FF)
-    val AccentBorder = Color(0xFFC2DAFE)
-    val AccentText = Color(0xFF1657B8)
+    // Warm orange product accent
+    val Accent = Color(0xFFEC6619)
+    val AccentSoft = Color(0xFFFFEEE4)
+    val AccentBorder = Color(0xFFF5C8AE)
+    val AccentText = Color(0xFFB9430D)
     val InkOnAccent = Color(0xFFFFFFFF)
 
-    // Clean light bottom nav bar
-    val NavBarBg = Color(0xFFFFFFFF)
-    val NavIconActive = Color(0xFF141519)
-    val NavIconInactive = Color(0xFF8C93A4)
+    // Obsidian bottom navigation bar
+    val NavBarBg = Color(0xFF111113)
+    val NavIconActive = Color(0xFFFFFFFF)
+    val NavIconInactive = Color(0xFF92939A)
 
     // Semantic status tokens
     val StatusLive = Color(0xFF189E68)

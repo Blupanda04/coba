@@ -506,7 +506,14 @@ internal class GroupRoom(
                                                     }
                                                     lastMessageId = maxOf(lastMessageId, savedReply.id)
                                                 }.onFailure { err ->
-                                                    failures.add("${member.account.label}: ${err.localizedMessage ?: "gagal simpan ke Space"}")
+                                                    val clean = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "gagal simpan ke Space"
+                                                    failures.add(
+                                                        if (clean.contains("DNS") || clean.contains("koneksi", ignoreCase = true) || clean.contains("jaringan", ignoreCase = true)) {
+                                                            clean
+                                                        } else {
+                                                            "${member.account.label}: $clean"
+                                                        }
+                                                    )
                                                 }
                                             }
                                         }.onFailure { err ->
@@ -533,7 +540,7 @@ internal class GroupRoom(
             }
 
             if (failures.isNotEmpty()) {
-                errorMessage = failures.joinToString(" | ")
+                errorMessage = failures.distinct().joinToString(" | ")
             }
         }
         activeDispatchJobs.add(job)

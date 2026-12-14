@@ -245,7 +245,6 @@ class MainActivity : ComponentActivity() {
                         selectedHomeTab = selectedHomeTab,
                         selectedFilter = selectedFilter,
                         telemetry = telemetry,
-                        dailyActivity = dailyActivity,
                         warmAccountIds = warmAccountIds,
                         cookieAccountIds = cookieAccountIds,
                         onHomeTabSelected = { selectedHomeTab = it },
