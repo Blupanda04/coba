@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
     private var webViewRenderEpoch by mutableIntStateOf(0)
     private var sessionStartElapsedMs: Long = 0L
     private var lastHomeBackPressedMs: Long = 0L
+    private var lastUpdateCheckElapsedMs: Long = 0L
     private lateinit var spaceWebViewBridge: SpaceWebViewBridge
 
     private var installedVersion by mutableStateOf("1.3.3")
@@ -420,6 +421,9 @@ class MainActivity : ComponentActivity() {
             webViewManager.resumeActiveWebView(currentId)
         } else {
             refreshTelemetry(probeNetwork = false, checkCookies = true)
+            if (SystemClock.elapsedRealtime() - lastUpdateCheckElapsedMs >= 30L * 60L * 1000L) {
+                checkForAppUpdate(manual = false)
+            }
         }
     }
 
@@ -826,6 +830,7 @@ class MainActivity : ComponentActivity() {
     private fun checkForAppUpdate(manual: Boolean) {
         if (isCheckingUpdate) return
         isCheckingUpdate = true
+        lastUpdateCheckElapsedMs = SystemClock.elapsedRealtime()
         if (manual) {
             updateStatusMessage = "Memeriksa rilis terbaru di GitHub..."
         }

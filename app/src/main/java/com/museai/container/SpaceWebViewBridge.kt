@@ -60,6 +60,8 @@ internal class SpaceWebViewBridge(
         recentMessages: List<SpaceMessage>,
         latestUserText: String,
         replyTo: SpaceMessage? = null,
+        fromSender: String? = null,
+        relayDepth: Int = 0,
         onProgress: (String) -> Unit
     ): Result<String> {
         val account = member.account
@@ -98,7 +100,9 @@ internal class SpaceWebViewBridge(
             allMembers = allMembers,
             recentMessages = recentMessages,
             latestUserText = latestUserText,
-            replyTo = replyTo
+            replyTo = replyTo,
+            fromSender = fromSender,
+            relayDepth = relayDepth
         )
 
         onProgress("Mengirim ke ${account.label}...")
@@ -111,12 +115,18 @@ internal class SpaceWebViewBridge(
 
         // 4. Wait for assistant reply to stream and stabilize while keeping background WebView awake
         onProgress("${account.label} sedang menjawab...")
+        val cleanMarker = latestUserText
+            .lineSequence()
+            .map { it.replace(Regex("[*_`#>]+"), "").trim() }
+            .firstOrNull { it.length >= 6 }
+            ?.take(72)
+            ?: latestUserText.trim().take(72)
         val reply = awaitAssistantReply(
             webView = webView,
             baselineUserCount = baselineUserCount,
             baselineAssistantCount = baselineAssistantCount,
             baselineLastAssistantText = baselineLastAssistantText,
-            userMessageMarker = latestUserText,
+            userMessageMarker = cleanMarker,
             onStillThinking = { sec ->
                 if (sec >= 8) {
                     onProgress("${account.label} memproses (${sec}d)...")
@@ -394,7 +404,9 @@ internal class SpaceWebViewBridge(
         allMembers: List<RoomMember>,
         recentMessages: List<SpaceMessage>,
         latestUserText: String,
-        replyTo: SpaceMessage? = null
+        replyTo: SpaceMessage? = null,
+        fromSender: String? = null,
+        relayDepth: Int = 0
     ): String {
         val others = allMembers
             .filter { it.account.id != member.account.id }
@@ -403,6 +415,7 @@ internal class SpaceWebViewBridge(
 
         val history = recentMessages.takeLast(8)
         val tasks = member.account.scheduledTasks.take(6)
+        val senderLabel = fromSender?.takeIf { it.isNotBlank() }
         return buildString {
             appendLine("[Muse Space #$roomName] Kamu adalah ${member.account.label} (@${member.mention}). Anggota lain: $others.")
             if (tasks.isNotEmpty()) {
@@ -415,15 +428,25 @@ internal class SpaceWebViewBridge(
                     appendLine("- ${msg.sender}: $compact")
                 }
             }
-            if (replyTo != null) {
+            if (replyTo != null && senderLabel == null) {
                 val replySnippet = replyTo.text.replace('\n', ' ').trim().take(240)
                 appendLine("Membalas pesan dari ${replyTo.sender}: \"$replySnippet\"")
             }
-            appendLine("Pesan untuk kamu: $latestUserText")
-            appendLine("Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
+            if (senderLabel != null) {
+                appendLine("Pesan estafet dari $senderLabel untuk kamu: $latestUserText")
+                appendLine("Pesan terbaru adalah tugas estafet dari $senderLabel yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
+            } else {
+                appendLine("Pesan untuk kamu: $latestUserText")
+                appendLine("Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
+            }
             appendLine("Lakukan tindakan yang diminta sebelum membalas. Jangan berhenti pada rencana, konfirmasi, atau ringkasan cara mengerjakannya.")
             appendLine("Gunakan hanya informasi dan sumber yang jelas diperlukan untuk tugas tersebut. Jika tugas secara spesifik meminta memakai sidechat, memori, workspace, atau file tertentu, gunakan hanya konteks yang relevan dari sumber itu untuk menyelesaikannya. Jangan membuka atau mengungkap materi pribadi lain yang tidak diminta.")
             appendLine("Sesudah selesai, jelaskan dengan cukup rinci apa yang dikerjakan dan hasil konkretnya, termasuk file atau item yang dibuat/diubah, tanpa menyalin data pribadi yang tidak diperlukan. Jika tindakan benar-benar terhalang oleh izin, kebijakan akun, atau kemampuan Muse, jelaskan kendalanya dan langkah berikutnya; jangan mengaku selesai bila belum.")
+            if (relayDepth < 4) {
+                appendLine("Jika perlu mengoper/estafet ke anggota lain di grup, sebut @handle mereka (contoh dari daftar anggota lain) agar sistem otomatis memanggil mereka.")
+            } else {
+                appendLine("Ini giliran estafet terakhir, berikan jawaban penutup yang tuntas tanpa men-tag anggota lain.")
+            }
             append("Balas di Group Room sebagai ${member.account.label} dengan penjelasan hasil yang substantif.")
         }
     }

@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
@@ -190,6 +192,7 @@ fun AccountSwitcherScreen(
                         warmAccountIds = warmAccountIds,
                         availableUpdate = availableUpdate,
                         onOpenUpdateDialog = onOpenUpdateDialog,
+                        onCheckUpdateClick = onCheckUpdateClick,
                         onFilterSelected = onFilterSelected,
                         onRefreshTelemetry = onRefreshTelemetry,
                         onInspectAccount = { inspectingAccountId = it.id },
@@ -346,6 +349,7 @@ private fun AccountsPage(
     warmAccountIds: Set<String>,
     availableUpdate: AppUpdateInfo?,
     onOpenUpdateDialog: () -> Unit,
+    onCheckUpdateClick: () -> Unit,
     onFilterSelected: (AccountFilter) -> Unit,
     onRefreshTelemetry: () -> Unit,
     onInspectAccount: (MuseAccount) -> Unit,
@@ -459,18 +463,53 @@ private fun AccountsPage(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val hasUpdate = availableUpdate != null
+                        Surface(
+                            onClick = {
+                                if (hasUpdate) onOpenUpdateDialog() else onCheckUpdateClick()
+                            },
+                            shape = CircleShape,
+                            color = if (hasUpdate) MuseColors.AccentSoft else MuseColors.SurfaceWhite,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasUpdate) MuseColors.AccentBorder else MuseColors.BorderSubtle
+                            )
+                        ) {
+                            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (hasUpdate) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                    contentDescription = if (hasUpdate) {
+                                        "Update v${availableUpdate?.latestVersion} tersedia"
+                                    } else {
+                                        "Cek pembaruan aplikasi"
+                                    },
+                                    tint = if (hasUpdate) MuseColors.Accent else MuseColors.TextSecondary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                if (hasUpdate) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = (-7).dp, y = 7.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MuseColors.StatusDanger)
+                                    )
+                                }
+                            }
+                        }
                         Surface(
                             onClick = onRefreshTelemetry,
                             shape = CircleShape,
                             color = MuseColors.SurfaceWhite,
                             border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                         ) {
-                            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
                                     contentDescription = "Segarkan telemetri",
                                     tint = MuseColors.TextPrimary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -480,68 +519,12 @@ private fun AccountsPage(
                             color = MuseColors.SurfaceWhite,
                             border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                         ) {
-                            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = "Tambah akun",
                                     tint = MuseColors.Accent,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Update available banner (shown automatically when a newer GitHub Release exists)
-        if (availableUpdate != null) {
-            item(key = "update_banner", contentType = "update_banner") {
-                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    Surface(
-                        onClick = onOpenUpdateDialog,
-                        shape = RoundedCornerShape(16.dp),
-                        color = MuseColors.AccentSoft,
-                        border = BorderStroke(1.dp, MuseColors.AccentBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
-                                tint = MuseColors.Accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Update v${availableUpdate.latestVersion} tersedia",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MuseColors.AccentText,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "Ketuk untuk melihat catatan rilis dan pasang APK terbaru",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                    color = MuseColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = MuseColors.Accent
-                            ) {
-                                Text(
-                                    text = "Update",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }

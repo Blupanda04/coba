@@ -12,11 +12,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/peraja/muse-multi/releases/download/v1.4.1/MuseMulti-v1.4.1.apk">
-      <img src="https://img.shields.io/badge/DOWNLOAD_APK_(.APK)-V1.4.1_%E2%80%A2_~1.8_MB-2D7FF9?style=for-the-badge&labelColor=4A4D55" alt="Download APK v1.4.1" />
+    <a href="https://github.com/peraja/muse-multi/releases/download/v1.4.2/MuseMulti-v1.4.2.apk">
+      <img src="https://img.shields.io/badge/DOWNLOAD_APK_(.APK)-V1.4.2_%E2%80%A2_~1.8_MB-2D7FF9?style=for-the-badge&labelColor=4A4D55" alt="Download APK v1.4.2" />
     </a>
     &nbsp;
-    <a href="https://github.com/peraja/muse-multi/releases/tag/v1.4.1">
+    <a href="https://github.com/peraja/muse-multi/releases/tag/v1.4.2">
       <img src="https://img.shields.io/badge/HALAMAN_RELEASES-CHANGELOG-1F2328?style=for-the-badge&logo=github&labelColor=555860" alt="Halaman Releases" />
     </a>
   </p>
@@ -49,11 +49,11 @@
 
 Unduh file installer langsung tanpa perlu build ulang:
 
-- **Direct APK (`v1.4.1` Universal)**: [MuseMulti-v1.4.1.apk](https://github.com/peraja/muse-multi/releases/download/v1.4.1/MuseMulti-v1.4.1.apk) (~1.8 MB, mendukung `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
+- **Direct APK (`v1.4.2` Universal)**: [MuseMulti-v1.4.2.apk](https://github.com/peraja/muse-multi/releases/download/v1.4.2/MuseMulti-v1.4.2.apk) (~1.8 MB, mendukung `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
 - **Semua Rilis & Catatan Perubahan**: [GitHub Releases](https://github.com/peraja/muse-multi/releases)
 
 ### Langkah Pemasangan
-1. Unduh file **`MuseMulti-v1.4.1.apk`** di perangkat Android (minimal Android 8.0 / API 26).
+1. Unduh file **`MuseMulti-v1.4.2.apk`** di perangkat Android (minimal Android 8.0 / API 26).
 2. Buka file APK lalu izinkan pemasangan dari sumber tidak dikenal jika diminta sistem.
 3. Jalankan **Muse Multi**, buat kartu akun baru, dan login ke `https://muse.ai` pada masing-masing profil.
 

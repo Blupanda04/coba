@@ -283,13 +283,13 @@ internal class GroupRoom(
     fun resendMessageToAgents(message: SpaceMessage) {
         if (!config.isConfigured || webBridge == null) return
         val mentionedMembers = if (message.mentions.isNotEmpty()) {
-            val lowerSet = message.mentions.map { it.lowercase(Locale.ROOT) }.toSet()
-            members.filter { it.mention.lowercase(Locale.ROOT) in lowerSet }
+            val lowerSet = message.mentions.map { compactMentionKey(it) }.toSet()
+            members.filter {
+                compactMentionKey(it.mention) in lowerSet ||
+                    compactMentionKey(it.account.label) in lowerSet
+            }
         } else {
-            val typed = ROOM_MENTION.findAll(message.text)
-                .map { it.groupValues[1].lowercase(Locale.ROOT) }
-                .toSet()
-            members.filter { it.mention.lowercase(Locale.ROOT) in typed }
+            extractMentionedMembers(message.text, members, excludeAccountId = null)
         }
         val targets = mentionedMembers.ifEmpty {
             members.filter { it.hasSavedCookie }.take(6).ifEmpty { members.take(1) }
@@ -302,6 +302,8 @@ internal class GroupRoom(
             roster = members,
             latestUserText = message.text,
             replyTo = null,
+            fromSender = null,
+            relayDepth = 0,
             afterMessageId = message.id
         )
     }
@@ -399,6 +401,8 @@ internal class GroupRoom(
                         roster = currentRoster,
                         latestUserText = bodyText,
                         replyTo = replyTarget,
+                        fromSender = null,
+                        relayDepth = 0,
                         afterMessageId = created.id
                     )
                 }
@@ -437,6 +441,8 @@ internal class GroupRoom(
         roster: List<RoomMember>,
         latestUserText: String,
         replyTo: SpaceMessage?,
+        fromSender: String? = null,
+        relayDepth: Int = 0,
         afterMessageId: Long
     ) {
         val bridge = webBridge ?: return
@@ -453,7 +459,7 @@ internal class GroupRoom(
             }
 
             if (readyTargets.isEmpty()) {
-                if (failures.isNotEmpty()) errorMessage = failures.joinToString(" | ")
+                if (failures.isNotEmpty()) errorMessage = failures.distinct().joinToString(" | ")
                 return@launch
             }
 
@@ -461,7 +467,12 @@ internal class GroupRoom(
             val baselineIdForTurn = lastMessageId.coerceAtLeast(afterMessageId)
             readyTargets.forEach { member ->
                 activeTurnCounts.computeIfAbsent(member.account.id) { AtomicInteger(0) }.incrementAndGet()
-                statusByAccount.putIfAbsent(member.account.id, "Bangun...")
+                val initialStatus = if (!fromSender.isNullOrBlank()) {
+                    "Estafet $fromSender -> ${member.account.label}..."
+                } else {
+                    "Bangun..."
+                }
+                statusByAccount[member.account.id] = initialStatus
             }
             publishAggregateStatus()
 
@@ -479,8 +490,15 @@ internal class GroupRoom(
                                         recentMessages = snapshotMessages,
                                         latestUserText = latestUserText,
                                         replyTo = replyTo,
+                                        fromSender = fromSender,
+                                        relayDepth = relayDepth,
                                         onProgress = { status ->
-                                            statusByAccount[member.account.id] = status
+                                            val labeledStatus = if (!fromSender.isNullOrBlank()) {
+                                                "Estafet: $status"
+                                            } else {
+                                                status
+                                            }
+                                            statusByAccount[member.account.id] = labeledStatus
                                             scope.launch(Dispatchers.Main) { publishAggregateStatus() }
                                         }
                                     )
@@ -488,19 +506,26 @@ internal class GroupRoom(
                                     withContext(Dispatchers.Main) {
                                         turnResult.onSuccess { replyText ->
                                             fetchIncremental(initial = false)
-                                            val alreadyPosted = messages.any {
+                                            val estafetTargets = extractMentionedMembers(
+                                                text = replyText,
+                                                roster = roster,
+                                                excludeAccountId = member.account.id
+                                            )
+                                            val existingPosted = messages.lastOrNull {
                                                 it.id > baselineIdForTurn &&
                                                     it.role == "agent" &&
                                                     it.sender.equals(member.account.label, ignoreCase = true)
                                             }
-                                            if (!alreadyPosted) {
+                                            var publishedReply: SpaceMessage? = existingPosted
+                                            if (existingPosted == null) {
                                                 spaceClient.postMessage(
                                                     config = activeConfig,
                                                     sender = member.account.label,
                                                     text = replyText,
-                                                    mentions = emptyList(),
+                                                    mentions = estafetTargets.map { it.mention },
                                                     role = "agent"
                                                 ).onSuccess { savedReply ->
+                                                    publishedReply = savedReply
                                                     if (messages.none { it.id == savedReply.id }) {
                                                         messages = (messages + savedReply).takeLast(200)
                                                     }
@@ -515,6 +540,24 @@ internal class GroupRoom(
                                                         }
                                                     )
                                                 }
+                                            }
+
+                                            // Automatic agent-to-agent estafet when this agent tags another Muse account
+                                            val savedMsg = publishedReply
+                                            if (savedMsg != null &&
+                                                estafetTargets.isNotEmpty() &&
+                                                relayDepth < MAX_AGENT_RELAY_DEPTH
+                                            ) {
+                                                launchParallelAgentRelay(
+                                                    activeConfig = activeConfig,
+                                                    targets = estafetTargets,
+                                                    roster = roster,
+                                                    latestUserText = replyText,
+                                                    replyTo = savedMsg,
+                                                    fromSender = member.account.label,
+                                                    relayDepth = relayDepth + 1,
+                                                    afterMessageId = savedMsg.id
+                                                )
                                             }
                                         }.onFailure { err ->
                                             if (err is CancellationException) throw err
@@ -548,8 +591,39 @@ internal class GroupRoom(
     }
 }
 
+private const val MAX_AGENT_RELAY_DEPTH = 4
 private val ROOM_MENTION = Regex("(?<![\\p{L}\\p{N}_@])@([a-zA-Z0-9_-]+)")
 private val ACTIVE_MENTION_QUERY = Regex("(^|\\s)@([a-zA-Z0-9_-]*)$")
+
+private fun compactMentionKey(raw: String): String =
+    raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+
+private fun extractMentionedMembers(
+    text: String,
+    roster: List<RoomMember>,
+    excludeAccountId: String?
+): List<RoomMember> {
+    if (text.isBlank() || roster.isEmpty()) return emptyList()
+    val handleKeys = ROOM_MENTION.findAll(text)
+        .map { compactMentionKey(it.groupValues[1]) }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
+    return roster.filter { candidate ->
+        if (excludeAccountId != null && candidate.account.id == excludeAccountId) return@filter false
+        val mentionKey = compactMentionKey(candidate.mention)
+        val labelKey = compactMentionKey(candidate.account.label)
+        val matchedHandle = mentionKey in handleKeys || (labelKey.isNotEmpty() && labelKey in handleKeys)
+        if (matchedHandle) return@filter true
+
+        // Also match spaced @Account Label mentions (e.g. "@Muse 1" or "@Konten Kreator")
+        val labelPattern = Regex(
+            "(?<![\\p{L}\\p{N}_@])@${Regex.escape(candidate.account.label.trim())}(?![\\p{L}\\p{N}_])",
+            RegexOption.IGNORE_CASE
+        )
+        candidate.account.label.isNotBlank() && labelPattern.containsMatchIn(text)
+    }
+}
 
 private fun buildRoomMembers(
     accounts: List<MuseAccount>,
