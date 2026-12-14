@@ -2,16 +2,22 @@ package com.museai.container
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -28,6 +34,9 @@ import androidx.webkit.WebViewFeature
 import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseUsageQuota
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URLDecoder
 
 class MuseWebViewManager {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -237,6 +246,7 @@ class MuseWebViewManager {
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
                 enqueueDownload(
                     context = context,
+                    webView = this,
                     profileId = account.id,
                     url = url,
                     userAgent = userAgent,
@@ -270,6 +280,7 @@ class MuseWebViewManager {
 
     private fun enqueueDownload(
         context: Context,
+        webView: WebView,
         profileId: String,
         url: String,
         userAgent: String,
@@ -278,6 +289,29 @@ class MuseWebViewManager {
     ) {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
+
+        if (scheme == "blob") {
+            fetchBlobDownload(
+                context = context,
+                webView = webView,
+                blobUrl = url,
+                contentDisposition = contentDisposition,
+                mimeType = mimeType
+            )
+            return
+        }
+
+        if (scheme == "data") {
+            val suggested = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            saveDataUrlAsync(
+                appContext = context.applicationContext,
+                dataUrl = url,
+                suggestedFileName = suggested,
+                fallbackMimeType = mimeType
+            )
+            return
+        }
+
         if (scheme != "https" && scheme != "http") {
             Toast.makeText(
                 context,
@@ -319,6 +353,192 @@ class MuseWebViewManager {
             Toast.makeText(context, "Mengunduh $fileName", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun fetchBlobDownload(
+        context: Context,
+        webView: WebView,
+        blobUrl: String,
+        contentDisposition: String,
+        mimeType: String
+    ) {
+        Toast.makeText(context, "Menyiapkan unduhan...", Toast.LENGTH_SHORT).show()
+        val guessed = runCatching {
+            URLUtil.guessFileName(blobUrl, contentDisposition, mimeType)
+        }.getOrDefault("")
+        val qUrl = JSONObject.quote(blobUrl)
+        val qName = JSONObject.quote(guessed)
+        val qMime = JSONObject.quote(mimeType)
+        val script = """
+            (async function() {
+              try {
+                var targetUrl = $qUrl;
+                var cachedEntry = window.__museBlobCache && window.__museBlobCache[targetUrl];
+                var blob = cachedEntry && cachedEntry.blob ? cachedEntry.blob : null;
+                if (!blob) {
+                  var res = await fetch(targetUrl);
+                  if (!res.ok) throw new Error('HTTP ' + res.status);
+                  blob = await res.blob();
+                }
+                var preferredName = (window.__museBlobNames && window.__museBlobNames[targetUrl]) || $qName || '';
+                var resolvedMime = (blob && blob.type) || $qMime || 'application/octet-stream';
+                var reader = new FileReader();
+                reader.onloadend = function() {
+                  if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadData) {
+                    window.MuseContainerBridge.onBlobDownloadData(
+                      String(reader.result || ''),
+                      String(preferredName || ''),
+                      String(resolvedMime || '')
+                    );
+                  }
+                };
+                reader.onerror = function() {
+                  if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadFailed) {
+                    window.MuseContainerBridge.onBlobDownloadFailed('Gagal membaca data file');
+                  }
+                };
+                reader.readAsDataURL(blob);
+              } catch (e) {
+                if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadFailed) {
+                  window.MuseContainerBridge.onBlobDownloadFailed(String((e && e.message) || e || 'error'));
+                }
+              }
+            })();
+        """.trimIndent()
+        webView.post {
+            webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun saveDataUrlAsync(
+        appContext: Context,
+        dataUrl: String,
+        suggestedFileName: String,
+        fallbackMimeType: String
+    ) {
+        Thread {
+            runCatching {
+                val commaIdx = dataUrl.indexOf(',')
+                require(commaIdx > 0) { "Format data unduhan tidak valid" }
+                val meta = dataUrl.substring(5, commaIdx) // strip "data:"
+                val payload = dataUrl.substring(commaIdx + 1)
+                val isBase64 = meta.endsWith(";base64", ignoreCase = true)
+                val extractedMime = meta.substringBefore(';').trim()
+                val mimeType = extractedMime.ifBlank { fallbackMimeType.trim() }
+                    .ifBlank { "application/octet-stream" }
+
+                val bytes = if (isBase64) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                }
+                require(bytes.isNotEmpty()) { "File kosong" }
+
+                val finalName = resolveSafeDownloadFileName(suggestedFileName, mimeType)
+                saveBytesToDownloads(appContext, finalName, mimeType, bytes)
+                mainHandler.post {
+                    Toast.makeText(appContext, "Tersimpan di Download: $finalName", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Gagal menyimpan unduhan"
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun resolveSafeDownloadFileName(rawName: String, mimeType: String): String {
+        val cleaned = rawName.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|]+"), "_")
+            .trim()
+        val extFromMime = MimeTypeMap.getSingleton()
+            .getExtensionFromMimeType(mimeType.substringBefore(';').trim().lowercase())
+            ?.takeIf { it.isNotBlank() }
+            ?: when (mimeType.substringBefore(';').trim().lowercase()) {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+                "text/markdown" -> "md"
+                "text/csv" -> "csv"
+                "application/json" -> "json"
+                "application/pdf" -> "pdf"
+                "application/zip" -> "zip"
+                else -> null
+            }
+
+        val isGeneric = cleaned.isBlank() ||
+            cleaned.equals("downloadfile.bin", ignoreCase = true) ||
+            cleaned.equals("downloadfile", ignoreCase = true) ||
+            cleaned.matches(Regex("^[0-9a-f]{8}-[0-9a-f-]{20,}(\\.bin)?$", RegexOption.IGNORE_CASE))
+
+        val baseName = if (isGeneric) {
+            "muse_file_${System.currentTimeMillis()}"
+        } else {
+            cleaned
+        }
+
+        if (baseName.endsWith(".bin", ignoreCase = true) && extFromMime != null && extFromMime != "bin") {
+            return baseName.dropLast(4) + ".$extFromMime"
+        }
+        if (!baseName.contains('.') && extFromMime != null) {
+            return "$baseName.$extFromMime"
+        }
+        return baseName
+    }
+
+    private fun saveBytesToDownloads(
+        appContext: Context,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = appContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Tidak bisa membuat file di folder Download")
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: error("Gagal membuka aliran tulis file")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(itemUri, null, null) }
+                throw t
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                ?.takeIf { it.exists() || it.mkdirs() }
+                ?: appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: appContext.filesDir
+            var target = File(dir, fileName)
+            var suffix = 1
+            while (target.exists()) {
+                val stem = fileName.substringBeforeLast('.', fileName)
+                val ext = fileName.substringAfterLast('.', "")
+                target = File(dir, if (ext.isNotEmpty() && fileName.contains('.')) "${stem}_$suffix.$ext" else "${stem}_$suffix")
+                suffix++
+            }
+            FileOutputStream(target).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            runCatching {
+                MediaScannerConnection.scanFile(appContext, arrayOf(target.absolutePath), arrayOf(mimeType), null)
+            }
         }
     }
 
@@ -531,6 +751,23 @@ class MuseWebViewManager {
         fun onUrlChanged(url: String) {
             saveLastMuseUrl(appContext, accountId, url)
         }
+
+        @JavascriptInterface
+        fun onBlobDownloadData(dataUrl: String, suggestedFileName: String, mimeType: String) {
+            saveDataUrlAsync(
+                appContext = appContext,
+                dataUrl = dataUrl,
+                suggestedFileName = suggestedFileName,
+                fallbackMimeType = mimeType
+            )
+        }
+
+        @JavascriptInterface
+        fun onBlobDownloadFailed(reason: String) {
+            mainHandler.post {
+                Toast.makeText(appContext, "Gagal mengunduh file dari Muse", Toast.LENGTH_SHORT).show()
+            }
+        }
         @JavascriptInterface
         fun onUsageParsed(jsonPayload: String, isManual: Boolean) {
             val parsed = runCatching {
@@ -636,6 +873,66 @@ class MuseWebViewManager {
                 try {
                   Object.defineProperty(document, 'hidden', { configurable: true, get: function() { return false; } });
                   Object.defineProperty(document, 'visibilityState', { configurable: true, get: function() { return 'visible'; } });
+                } catch (e) {}
+              }
+
+              if (!window.__museBlobHookInstalled) {
+                window.__museBlobHookInstalled = true;
+                window.__museBlobCache = {};
+                window.__museBlobNames = {};
+                try {
+                  var origCreateObjUrl = URL.createObjectURL.bind(URL);
+                  var origRevokeObjUrl = URL.revokeObjectURL.bind(URL);
+                  URL.createObjectURL = function(obj) {
+                    var resUrl = origCreateObjUrl(obj);
+                    try {
+                      if (obj instanceof Blob && typeof resUrl === 'string' && resUrl.indexOf('blob:') === 0) {
+                        window.__museBlobCache[resUrl] = { blob: obj, createdAt: Date.now() };
+                        var keys = Object.keys(window.__museBlobCache);
+                        if (keys.length > 8) {
+                          keys.sort(function(a, b) {
+                            return (window.__museBlobCache[a].createdAt || 0) - (window.__museBlobCache[b].createdAt || 0);
+                          });
+                          while (keys.length > 8) {
+                            var oldKey = keys.shift();
+                            delete window.__museBlobCache[oldKey];
+                            delete window.__museBlobNames[oldKey];
+                          }
+                        }
+                      }
+                    } catch (e) {}
+                    return resUrl;
+                  };
+                  URL.revokeObjectURL = function(targetUrl) {
+                    if (window.__museBlobCache && window.__museBlobCache[targetUrl]) {
+                      setTimeout(function() {
+                        try {
+                          delete window.__museBlobCache[targetUrl];
+                          delete window.__museBlobNames[targetUrl];
+                          origRevokeObjUrl(targetUrl);
+                        } catch (e) {}
+                      }, 12000);
+                      return;
+                    }
+                    origRevokeObjUrl(targetUrl);
+                  };
+                  var origAnchorClick = HTMLAnchorElement.prototype.click;
+                  HTMLAnchorElement.prototype.click = function() {
+                    try {
+                      if (this.href && this.href.indexOf('blob:') === 0 && this.download) {
+                        window.__museBlobNames[this.href] = String(this.download).trim();
+                      }
+                    } catch (e) {}
+                    return origAnchorClick.apply(this, arguments);
+                  };
+                  document.addEventListener('click', function(ev) {
+                    try {
+                      var a = ev.target && ev.target.closest ? ev.target.closest('a[href^="blob:"]') : null;
+                      if (a && a.href && a.download) {
+                        window.__museBlobNames[a.href] = String(a.download).trim();
+                      }
+                    } catch (e) {}
+                  }, true);
                 } catch (e) {}
               }
 
