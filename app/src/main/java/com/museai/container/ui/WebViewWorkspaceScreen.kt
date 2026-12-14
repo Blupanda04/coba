@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MarkChatUnread
@@ -62,6 +63,7 @@ fun WebViewWorkspaceScreen(
     renderEpoch: Int,
     webViewFactory: (Context, MuseAccount, (Int) -> Unit) -> WebView,
     onBackToAccounts: () -> Unit,
+    onOpenGroupRoom: () -> Unit,
     onSwitchAccount: (MuseAccount) -> Unit,
     onSyncUsage: (WebView) -> Unit,
     onWebAction: (String) -> Unit,
@@ -74,6 +76,7 @@ fun WebViewWorkspaceScreen(
     var moreMenuExpanded by remember(activeAccount.id) { mutableStateOf(false) }
 
     val latestOnBackToAccounts by rememberUpdatedState(onBackToAccounts)
+    val latestOnOpenGroupRoom by rememberUpdatedState(onOpenGroupRoom)
     val latestOnSwitchAccount by rememberUpdatedState(onSwitchAccount)
     val latestOnSyncUsage by rememberUpdatedState(onSyncUsage)
     val latestOnWebAction by rememberUpdatedState(onWebAction)
@@ -202,6 +205,51 @@ fun WebViewWorkspaceScreen(
                     onDismissRequest = { switcherMenuExpanded = false },
                     containerColor = MuseColors.SurfaceElevated
                 ) {
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MuseColors.Accent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, MuseColors.Accent.copy(alpha = 0.45f)),
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Groups,
+                                            contentDescription = "Sesi Grup",
+                                            tint = MuseColors.Accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Sesi Grup",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MuseColors.Accent
+                                    )
+                                    Text(
+                                        text = "Masuk ke grup chat",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MuseColors.WorkspaceTextSecondary
+                                    )
+                                }
+                            }
+                        },
+                        onClick = {
+                            switcherMenuExpanded = false
+                            latestOnOpenGroupRoom()
+                        }
+                    )
+                    HorizontalDivider(
+                        color = MuseColors.WorkspaceBorder,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
                     allAccounts.forEach { account ->
                         val isCurrent = account.id == activeAccount.id
                         DropdownMenuItem(

@@ -385,6 +385,10 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onBackToAccounts = { returnToHome() },
+                        onOpenGroupRoom = {
+                            selectedHomeTab = HomeTab.GROUP_ROOM
+                            returnToHome()
+                        },
                         onSwitchAccount = { nextAccount -> openAccount(nextAccount) },
                         onSyncUsage = { webView ->
                             webViewManager.scanUsageNow(webView)
