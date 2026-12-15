@@ -1,5 +1,6 @@
 package com.museai.container
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -31,7 +32,8 @@ internal data class RoomMember(
 internal class GroupRoom(
     private val scope: CoroutineScope,
     private val spaceClient: CloudflareSpaceClient,
-    private val webBridge: SpaceWebViewBridge? = null
+    private val webBridge: SpaceWebViewBridge? = null,
+    private val onAccountTurnFinished: (String) -> Unit = {}
 ) {
     var config by mutableStateOf(spaceClient.loadConfig())
         private set
@@ -66,9 +68,25 @@ internal class GroupRoom(
     private val accountMutexes = ConcurrentHashMap<String, Mutex>()
     private val activeTurnCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val statusByAccount = ConcurrentHashMap<String, String>()
+    private val suppressUnreadUntilMs = ConcurrentHashMap<String, Long>()
     private var lastMessageId: Long = 0L
 
     fun isDispatchingAccount(accountId: String): Boolean = accountId in activeDispatchAccountIds
+
+    fun markUnreadSuppressed(accountId: String, durationMs: Long = 5_000L) {
+        val targetUntil = SystemClock.elapsedRealtime() + durationMs
+        suppressUnreadUntilMs.compute(accountId) { _, existing ->
+            if (existing != null && existing > targetUntil) existing else targetUntil
+        }
+    }
+
+    fun shouldSuppressUnread(accountId: String): Boolean {
+        if (accountId in activeDispatchAccountIds) return true
+        val until = suppressUnreadUntilMs[accountId] ?: return false
+        if (SystemClock.elapsedRealtime() <= until) return true
+        suppressUnreadUntilMs.remove(accountId, until)
+        return false
+    }
 
     fun syncAccounts(accounts: List<MuseAccount>, cookieAccountIds: Set<String>) {
         val roster = buildRoomMembers(accounts, cookieAccountIds)
@@ -214,10 +232,12 @@ internal class GroupRoom(
     }
 
     fun resolvedSelectedMembers(): List<RoomMember> {
-        val typedMentions = ROOM_MENTION.findAll(draft)
-            .map { it.groupValues[1].lowercase(Locale.ROOT) }
-            .toSet()
-        return members.filter { it.account.id in selectedIds || it.mention in typedMentions }
+        val mentionedIds = extractMentionedMembers(
+            text = draft,
+            roster = members,
+            excludeAccountId = null
+        ).map { it.account.id }.toSet()
+        return members.filter { it.account.id in selectedIds || it.account.id in mentionedIds }
     }
 
     fun agentPromptFor(member: RoomMember): String =
@@ -566,7 +586,9 @@ internal class GroupRoom(
                                     }
                                 }
                             } finally {
+                                markUnreadSuppressed(member.account.id, 5_000L)
                                 withContext(Dispatchers.Main) {
+                                    onAccountTurnFinished(member.account.id)
                                     val remaining = activeTurnCounts[member.account.id]?.decrementAndGet() ?: 0
                                     if (remaining <= 0) {
                                         activeTurnCounts.remove(member.account.id)

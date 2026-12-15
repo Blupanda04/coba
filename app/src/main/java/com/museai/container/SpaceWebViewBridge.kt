@@ -266,10 +266,10 @@ internal class SpaceWebViewBridge(
             val elapsedMs = System.currentTimeMillis() - startMs
             onStillThinking((elapsedMs / 1000L).toInt())
 
-            // Periodically nudge background WebView paint/focus so SSE streams never stall
+            // Periodically nudge background WebView paint/focus so SSE streams never stall (never blind-tap viewport)
             if (elapsedMs - lastNudgeMs >= 1600L) {
                 lastNudgeMs = elapsedMs
-                nudgeBackgroundStream(webView, sendTap = lastCandidate.isEmpty() && elapsedMs in 2000L..12000L)
+                nudgeBackgroundStream(webView)
             }
 
             val state = evalJson(webView, pollJs) ?: continue
@@ -303,26 +303,18 @@ internal class SpaceWebViewBridge(
                 webView.onResume()
                 webView.requestLayout()
                 webView.invalidate()
-                // Neutral native tap on safe top-center area to wake Chromium input/compositor
-                val w = webView.width.takeIf { it > 0 }?.toFloat() ?: 360f
-                val h = webView.height.takeIf { it > 0 }?.toFloat() ?: 720f
-                sendSyntheticTapPx(webView, w * 0.5f, h * 0.28f)
+                webView.evaluateJavascript(KEEPALIVE_FRAME_JS, null)
             }
         }
         evalJson(webView, WAKE_MUSE_JS)
     }
 
-    private suspend fun nudgeBackgroundStream(webView: WebView, sendTap: Boolean) {
+    private suspend fun nudgeBackgroundStream(webView: WebView) {
         withContext(Dispatchers.Main) {
             runCatching {
                 webView.resumeTimers()
                 webView.onResume()
                 webView.invalidate()
-                if (sendTap) {
-                    val w = webView.width.takeIf { it > 0 }?.toFloat() ?: 360f
-                    val h = webView.height.takeIf { it > 0 }?.toFloat() ?: 720f
-                    sendSyntheticTapPx(webView, w * 0.5f, h * 0.30f)
-                }
                 webView.evaluateJavascript(KEEPALIVE_FRAME_JS, null)
             }
         }
@@ -570,9 +562,11 @@ internal class SpaceWebViewBridge(
             (function() {
               try {
                 window.dispatchEvent(new Event('focus'));
-                var main = document.querySelector('main');
-                if (main && main.scrollHeight > main.clientHeight) {
-                  main.scrollTop = main.scrollHeight;
+                if (window.__museInBackground) {
+                  var main = document.querySelector('main');
+                  if (main && main.scrollHeight > main.clientHeight) {
+                    main.scrollTop = main.scrollHeight;
+                  }
                 }
                 requestAnimationFrame(function() {});
               } catch (e) {}
@@ -585,10 +579,16 @@ internal class SpaceWebViewBridge(
               var el = findComposer();
               if (!el) return JSON.stringify({ found: false });
               var r = el.getBoundingClientRect();
+              var cx = r.left + r.width * 0.5;
+              var cy = r.top + r.height * 0.5;
+              var hit = document.elementFromPoint(cx, cy);
+              if (hit && !el.contains(hit) && !hit.contains(el)) {
+                return JSON.stringify({ found: false, obstructed: true });
+              }
               return JSON.stringify({
                 found: true,
-                cx: r.left + r.width * 0.5,
-                cy: r.top + r.height * 0.5,
+                cx: cx,
+                cy: cy,
                 vw: window.innerWidth || document.documentElement.clientWidth || 360,
                 vh: window.innerHeight || document.documentElement.clientHeight || 720
               });
@@ -606,10 +606,16 @@ internal class SpaceWebViewBridge(
               }
               function pack(btn) {
                 var r = btn.getBoundingClientRect();
+                var cx = r.left + r.width * 0.5;
+                var cy = r.top + r.height * 0.5;
+                var hit = document.elementFromPoint(cx, cy);
+                if (hit && !btn.contains(hit) && !hit.contains(btn)) {
+                  return JSON.stringify({ found: false, obstructed: true });
+                }
                 return JSON.stringify({
                   found: true,
-                  cx: r.left + r.width * 0.5,
-                  cy: r.top + r.height * 0.5,
+                  cx: cx,
+                  cy: cy,
                   vw: window.innerWidth || document.documentElement.clientWidth || 360,
                   vh: window.innerHeight || document.documentElement.clientHeight || 720
                 });

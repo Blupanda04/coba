@@ -633,6 +633,18 @@ class MuseWebViewManager {
         }
     }
 
+    fun resetUnreadBaseline(accountId: String) {
+        val webView = cachedWebViews[accountId] ?: return
+        runCatching {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__museResetUnreadBaseline && window.__museResetUnreadBaseline();",
+                    null
+                )
+            }
+        }
+    }
+
     fun syncAccountUsageById(accountId: String): Boolean {
         val webView = cachedWebViews[accountId] ?: return false
         scanUsageNow(webView)
@@ -1300,15 +1312,20 @@ class MuseWebViewManager {
 
                 function checkBackgroundBodyDelta() {
                   try {
-                    if (!window.__museInBackground || !window.__museBgReady) return;
+                    if (!window.__museInBackground || !window.__museBgReady || !window.__musePageSettled) return;
+                    // When structured assistant message nodes exist, rely strictly on detectIncomingAssistant()
+                    // so UI banners, hydration, status text, or modals never trigger false unread badges.
+                    var structuredNodes = queryAssistantNodes();
+                    if (structuredNodes && structuredNodes.length > 0) return;
                     var nowText = getReadableBodyText();
                     if (!nowText) return;
-                    if (!window.__museBgBaselineText) {
+                    if (!window.__museBgBaselineText || window.__museBgBaselineText.length < 20) {
                       window.__museBgBaselineText = nowText;
+                      window.__museBgLastEmittedText = nowText.slice(-140);
                       return;
                     }
-                    // Only trigger when genuinely new reply text is added (length grows by >= 12 chars)
-                    var grew = nowText.length - window.__museBgBaselineText.length >= 12;
+                    // Only trigger when genuinely new reply text is added (length grows by >= 20 chars)
+                    var grew = nowText.length - window.__museBgBaselineText.length >= 20;
                     var tailNow = nowText.slice(-140);
                     if (grew && tailNow !== window.__museBgLastEmittedText) {
                       window.__museBgBaselineText = nowText;
@@ -1319,6 +1336,20 @@ class MuseWebViewManager {
                     }
                   } catch (e) {}
                 }
+
+                window.__museResetUnreadBaseline = function() {
+                  try {
+                    if (window.__museReplyDebounce) {
+                      clearTimeout(window.__museReplyDebounce);
+                      window.__museReplyDebounce = null;
+                    }
+                    var msgs = queryAssistantNodes();
+                    window.__museLastAssistantCount = msgs.length;
+                    window.__museLastAssistantText = msgs.length > 0 ? extractCleanText(msgs[msgs.length - 1]) : '';
+                    window.__museBgBaselineText = getReadableBodyText();
+                    window.__museBgLastEmittedText = window.__museBgBaselineText.slice(-140);
+                  } catch (e) {}
+                };
 
                 window.__museSetBackground = function(inBg) {
                   window.__museInBackground = !!inBg;
@@ -1336,14 +1367,14 @@ class MuseWebViewManager {
                     window.__museReplyDebounce = null;
                   }
                   if (window.__museInBackground) {
-                    // Snapshot baseline immediately and arm after 800ms settle to ignore leaving transitions
-                    window.__museBgBaselineText = getReadableBodyText();
-                    window.__museBgLastEmittedText = window.__museBgBaselineText.slice(-140);
+                    // Snapshot baseline immediately and re-snapshot after settle so hydration/transitions are ignored
+                    window.__museResetUnreadBaseline();
                     window.__museBgArmTimer = setTimeout(function() {
                       if (!window.__museInBackground) return;
+                      window.__museResetUnreadBaseline();
                       window.__museBgReady = true;
                       window.__museBgPollTimer = setInterval(checkBackgroundBodyDelta, 1500);
-                    }, 800);
+                    }, 1200);
                   } else {
                     window.__museBgBaselineText = '';
                     window.__museBgLastEmittedText = '';
@@ -1488,10 +1519,8 @@ class MuseWebViewManager {
                   detectIdentity();
                   detectPanelState();
                   probeSessionOnce();
-                  var msgs = queryAssistantNodes();
-                  window.__museLastAssistantCount = msgs.length;
-                  window.__museLastAssistantText = msgs.length > 0 ? extractCleanText(msgs[msgs.length - 1]) : '';
-                }, 2500);
+                  window.__museResetUnreadBaseline();
+                }, 3200);
 
                 var extTimer = null;
                 var extObserver = new MutationObserver(function() {

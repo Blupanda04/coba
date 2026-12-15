@@ -143,7 +143,10 @@ class MainActivity : ComponentActivity() {
         groupRoom = GroupRoom(
             scope = lifecycleScope,
             spaceClient = CloudflareSpaceClient(this),
-            webBridge = spaceWebViewBridge
+            webBridge = spaceWebViewBridge,
+            onAccountTurnFinished = { accountId ->
+                webViewManager.resetUnreadBaseline(accountId)
+            }
         )
         accounts = accountRepository.loadAccounts()
         dailyActivity = accountRepository.loadRecentDailyActivity()
@@ -347,7 +350,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onIncomingMessage = { _ ->
                                     val isForegroundAccount = activeAccountId == account.id
-                                    if (!isForegroundAccount && !groupRoom.isDispatchingAccount(account.id)) {
+                                    if (!isForegroundAccount && !groupRoom.shouldSuppressUnread(account.id)) {
                                         // Show in-app message icon badge only (no OS status-bar notification)
                                         updateAccountField(account.id) { it.copy(unreadCount = it.unreadCount + 1) }
                                     }
@@ -446,8 +449,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun warmGroupRoomAgents() {
+        val toWarm = groupRoom.members.filter { it.hasSavedCookie }.take(6)
+        toWarm.forEach { groupRoom.markUnreadSuppressed(it.account.id, 10_000L) }
         lifecycleScope.launch {
-            spaceWebViewBridge.warmAccounts(groupRoom.members)
+            spaceWebViewBridge.warmAccounts(toWarm)
+            toWarm.forEach {
+                groupRoom.markUnreadSuppressed(it.account.id, 4_000L)
+                webViewManager.resetUnreadBaseline(it.account.id)
+            }
             warmAccountIds = webViewManager.warmAccountIds
         }
     }
@@ -455,8 +464,11 @@ class MainActivity : ComponentActivity() {
     private fun warmGroupRoomAgent(account: MuseAccount) {
         val member = groupRoom.members.firstOrNull { it.account.id == account.id } ?: return
         if (!member.hasSavedCookie) return
+        groupRoom.markUnreadSuppressed(member.account.id, 10_000L)
         lifecycleScope.launch {
             spaceWebViewBridge.warmAccounts(listOf(member))
+            groupRoom.markUnreadSuppressed(member.account.id, 4_000L)
+            webViewManager.resetUnreadBaseline(member.account.id)
             warmAccountIds = webViewManager.warmAccountIds
         }
     }
@@ -477,7 +489,7 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onIncomingMessage = { _ ->
-                if (activeAccountId != account.id && !groupRoom.isDispatchingAccount(account.id)) {
+                if (activeAccountId != account.id && !groupRoom.shouldSuppressUnread(account.id)) {
                     updateAccountField(account.id) { it.copy(unreadCount = it.unreadCount + 1) }
                 }
             },
