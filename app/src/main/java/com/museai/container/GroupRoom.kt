@@ -70,6 +70,8 @@ internal class GroupRoom(
         private set
     var isSending by mutableStateOf(false)
         private set
+    var isTranscribingVoice by mutableStateOf(false)
+        private set
     var dispatchStatus by mutableStateOf<String?>(null)
         private set
     var activeDispatchAccountIds by mutableStateOf<Set<String>>(emptySet())
@@ -325,6 +327,37 @@ internal class GroupRoom(
         val current = draft
         val sep = if (current.isEmpty() || current.endsWith(" ") || current.endsWith("\n")) "" else " "
         draft = "$current$sep$clean"
+    }
+
+    fun transcribeRecordedAudio(
+        audioBytes: ByteArray,
+        onFinished: (errorMsg: String?) -> Unit = {}
+    ) {
+        if (isTranscribingVoice) return
+        if (audioBytes.size < 512) {
+            onFinished("Rekaman terlalu pendek. Tahan atau bicara sedikit lebih lama.")
+            return
+        }
+        isTranscribingVoice = true
+        errorMessage = null
+        val activeConfig = config
+        scope.launch {
+            val base64 = withContext(Dispatchers.IO) {
+                Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+            }
+            val result = spaceClient.transcribeAudio(activeConfig, base64, language = "id")
+            isTranscribingVoice = false
+            result.onSuccess { text ->
+                if (text.isNotBlank()) {
+                    appendDictatedText(text)
+                    onFinished(null)
+                } else {
+                    onFinished("Suara tidak terdengar jelas, coba ulangi.")
+                }
+            }.onFailure { err ->
+                onFinished(err.localizedMessage ?: "Gagal mengubah suara menjadi teks.")
+            }
+        }
     }
 
     fun agentPromptFor(member: RoomMember): String =

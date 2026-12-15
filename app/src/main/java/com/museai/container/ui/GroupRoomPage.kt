@@ -1,14 +1,20 @@
 package com.museai.container.ui
 
-import android.app.Activity
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.speech.RecognizerIntent
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -59,6 +65,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -101,7 +108,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.museai.container.GroupRoom
 import com.museai.container.PendingGroupAttachment
@@ -128,6 +139,15 @@ internal fun GroupRoomPage(
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
 
+    val coroutineScope = rememberCoroutineScope()
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableStateOf(0) }
+    val recordingActiveFlag = remember { AtomicBoolean(false) }
+    var activeAudioRecord by remember { mutableStateOf<AudioRecord?>(null) }
+    var activeCaptureJob by remember { mutableStateOf<Job?>(null) }
+    var activePcmBuffer by remember { mutableStateOf<ByteArrayOutputStream?>(null) }
+    var activeSampleRate by remember { mutableStateOf(16_000) }
+
     val attachFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -141,33 +161,172 @@ internal fun GroupRoomPage(
         }
     }
 
-    val voiceInputLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                ?.trim()
-            if (!spoken.isNullOrEmpty()) {
-                room.appendDictatedText(spoken)
-                localError = null
-                runCatching { composerFocusRequester.requestFocus() }
+    fun cancelVoiceCapture() {
+        recordingActiveFlag.set(false)
+        isRecordingVoice = false
+        recordingSeconds = 0
+        val job = activeCaptureJob
+        activeCaptureJob = null
+        job?.cancel()
+        val rec = activeAudioRecord
+        activeAudioRecord = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+        activePcmBuffer = null
+    }
+
+    fun stopAndTranscribeVoice() {
+        if (!isRecordingVoice && activeAudioRecord == null) return
+        recordingActiveFlag.set(false)
+        isRecordingVoice = false
+        recordingSeconds = 0
+        val job = activeCaptureJob
+        val rec = activeAudioRecord
+        val pcmOut = activePcmBuffer
+        val sampleRate = activeSampleRate
+        activeCaptureJob = null
+        activeAudioRecord = null
+        activePcmBuffer = null
+
+        coroutineScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { rec?.stop() }
+                runCatching { job?.join() }
+                runCatching { rec?.release() }
+            }
+            val pcmBytes = pcmOut?.toByteArray() ?: ByteArray(0)
+            if (pcmBytes.size < sampleRate) {
+                localError = "Rekaman terlalu pendek. Bicara minimal 1 detik lalu tekan Stop."
+                return@launch
+            }
+            val wavBytes = withContext(Dispatchers.Default) {
+                wrapPcmAsWav(pcmBytes, sampleRate)
+            }
+            localError = null
+            room.transcribeRecordedAudio(wavBytes) { errMsg ->
+                if (errMsg != null) {
+                    localError = errMsg
+                } else {
+                    localError = null
+                    runCatching { composerFocusRequester.requestFocus() }
+                }
             }
         }
     }
 
-    fun launchSystemVoiceDictation() {
+    fun startVoiceCapture() {
         localError = null
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara untuk mengirim pesan ke Grup Muse...")
+        cancelVoiceCapture()
+        val configs = listOf(
+            MediaRecorder.AudioSource.MIC to 16_000,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION to 16_000,
+            MediaRecorder.AudioSource.DEFAULT to 16_000,
+            MediaRecorder.AudioSource.MIC to 44_100
+        )
+        var initialized: Pair<AudioRecord, Int>? = null
+        var lastErr: Throwable? = null
+        for ((source, rate) in configs) {
+            val minBuf = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) continue
+            val bufSize = (minBuf * 2).coerceAtLeast(rate / 2)
+            val attempt = runCatching {
+                @Suppress("MissingPermission")
+                val rec = AudioRecord(
+                    source,
+                    rate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize
+                )
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    rec.release()
+                    error("AudioRecord state=${rec.state}")
+                }
+                rec.startRecording()
+                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.release()
+                    error("recordingState=${rec.recordingState}")
+                }
+                rec to rate
+            }
+            if (attempt.isSuccess) {
+                initialized = attempt.getOrNull()
+                break
+            } else {
+                lastErr = attempt.exceptionOrNull()
+            }
         }
-        runCatching {
-            voiceInputLauncher.launch(intent)
-        }.onFailure {
-            localError = "Layanan dikte suara bawaan tidak tersedia di perangkat ini."
+        val (rec, rate) = initialized ?: run {
+            Log.e("GroupRoomVoice", "Failed to open microphone", lastErr)
+            val detail = lastErr?.localizedMessage?.take(60)
+            localError = if (!detail.isNullOrBlank()) {
+                "Tidak dapat membuka mikrofon ($detail)."
+            } else {
+                "Tidak dapat membuka mikrofon perangkat. Pastikan izin mikrofon aktif di Pengaturan."
+            }
+            return
+        }
+
+        val pcmOut = ByteArrayOutputStream(rate * 2 * 10)
+        activeAudioRecord = rec
+        activePcmBuffer = pcmOut
+        activeSampleRate = rate
+        recordingSeconds = 0
+        recordingActiveFlag.set(true)
+        isRecordingVoice = true
+
+        val maxPcmBytes = 2_100_000 // ~65s at 16kHz mono 16-bit
+        activeCaptureJob = coroutineScope.launch(Dispatchers.IO) {
+            val chunk = ByteArray(4096)
+            while (recordingActiveFlag.get()) {
+                val read = runCatching { rec.read(chunk, 0, chunk.size) }.getOrDefault(-1)
+                if (read > 0) {
+                    pcmOut.write(chunk, 0, read)
+                    if (pcmOut.size() >= maxPcmBytes) {
+                        recordingActiveFlag.set(false)
+                        break
+                    }
+                } else if (read < 0) {
+                    break
+                }
+            }
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            coroutineScope.launch {
+                delay(280L)
+                startVoiceCapture()
+            }
+        } else {
+            localError = "Izin mikrofon diperlukan untuk merekam suara."
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        if (!isRecordingVoice) return@LaunchedEffect
+        while (isRecordingVoice) {
+            delay(1000L)
+            recordingSeconds += 1
+            if (recordingSeconds >= 55 || !recordingActiveFlag.get()) {
+                stopAndTranscribeVoice()
+                break
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cancelVoiceCapture()
         }
     }
 
@@ -693,6 +852,76 @@ internal fun GroupRoomPage(
                     }
                 }
 
+                // Live microphone recording OR Whisper transcription status bar
+                if (isRecordingVoice) {
+                    val mm = recordingSeconds / 60
+                    val ss = recordingSeconds % 60
+                    val timerText = String.format(Locale.US, "%d:%02d", mm, ss)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MuseColors.StatusDanger.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, MuseColors.StatusDanger.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(MuseColors.StatusDanger)
+                            )
+                            Text(
+                                text = "Merekam suara  $timerText  •  Ketuk Stop untuk ubah ke teks",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MuseColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Batal",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MuseColors.StatusDanger,
+                                modifier = Modifier
+                                    .clickable { cancelVoiceCapture() }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                } else if (room.isTranscribingVoice) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MuseColors.AccentSoft,
+                        border = BorderStroke(1.dp, MuseColors.AccentBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MuseColors.Accent
+                            )
+                            Text(
+                                text = "Mengubah suara menjadi teks...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MuseColors.AccentText
+                            )
+                        }
+                    }
+                }
+
                 // Pending local file attachment chips
                 if (room.pendingAttachments.isNotEmpty()) {
                     Row(
@@ -720,7 +949,8 @@ internal fun GroupRoomPage(
                     )
                 }
 
-                val canSendNow = room.hasMessageBodyText() || room.pendingAttachments.isNotEmpty()
+                val canSendNow = (room.hasMessageBodyText() || room.pendingAttachments.isNotEmpty()) &&
+                    !isRecordingVoice && !room.isTranscribingVoice
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -735,7 +965,7 @@ internal fun GroupRoomPage(
                             }
                             localError = null
                         },
-                        enabled = room.members.isNotEmpty(),
+                        enabled = room.members.isNotEmpty() && !isRecordingVoice,
                         shape = CircleShape,
                         color = MuseColors.AccentSoft,
                         modifier = Modifier.size(42.dp)
@@ -755,7 +985,7 @@ internal fun GroupRoomPage(
                             runCatching { attachFilesLauncher.launch(arrayOf("*/*")) }
                                 .onFailure { localError = "Tidak bisa membuka pemilih file." }
                         },
-                        enabled = !room.isSending,
+                        enabled = !room.isSending && !isRecordingVoice,
                         shape = CircleShape,
                         color = if (room.pendingAttachments.isNotEmpty()) MuseColors.Accent else MuseColors.AccentSoft,
                         modifier = Modifier.size(42.dp)
@@ -802,25 +1032,40 @@ internal fun GroupRoomPage(
 
                     Surface(
                         onClick = {
-                            if (canSendNow) {
-                                if (room.config.isConfigured) {
-                                    localError = room.send(context)
-                                    runCatching { composerFocusRequester.requestFocus() }
-                                } else {
-                                    room.refreshNow()
+                            when {
+                                isRecordingVoice -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    stopAndTranscribeVoice()
                                 }
-                            } else {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                launchSystemVoiceDictation()
+                                canSendNow -> {
+                                    if (room.config.isConfigured) {
+                                        localError = room.send(context)
+                                        runCatching { composerFocusRequester.requestFocus() }
+                                    } else {
+                                        room.refreshNow()
+                                    }
+                                }
+                                else -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val hasPerm = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasPerm) {
+                                        startVoiceCapture()
+                                    } else {
+                                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
                             }
                         },
-                        enabled = !room.isSending,
+                        enabled = !room.isSending && !room.isTranscribingVoice,
                         shape = CircleShape,
-                        color = MuseColors.Accent,
+                        color = if (isRecordingVoice) MuseColors.StatusDanger else MuseColors.Accent,
                         modifier = Modifier.size(44.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            if (room.isSending) {
+                            if (room.isSending || room.isTranscribingVoice) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
@@ -828,8 +1073,16 @@ internal fun GroupRoomPage(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = if (canSendNow) Icons.AutoMirrored.Rounded.Send else Icons.Rounded.Mic,
-                                    contentDescription = if (canSendNow) "Kirim pesan ke Space" else "Rekam suara ke teks",
+                                    imageVector = when {
+                                        isRecordingVoice -> Icons.Rounded.Stop
+                                        canSendNow -> Icons.AutoMirrored.Rounded.Send
+                                        else -> Icons.Rounded.Mic
+                                    },
+                                    contentDescription = when {
+                                        isRecordingVoice -> "Hentikan rekaman dan transkrip"
+                                        canSendNow -> "Kirim pesan ke Space"
+                                        else -> "Rekam suara ke teks"
+                                    },
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -840,6 +1093,64 @@ internal fun GroupRoomPage(
             }
         }
     }
+}
+
+private fun wrapPcmAsWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
+    val channels = 1
+    val bitsPerSample = 16
+    val byteRate = sampleRate * channels * bitsPerSample / 8
+    val blockAlign = channels * bitsPerSample / 8
+    val dataSize = pcmData.size
+    val totalDataLen = 36 + dataSize
+    val header = ByteArray(44)
+    header[0] = 'R'.code.toByte()
+    header[1] = 'I'.code.toByte()
+    header[2] = 'F'.code.toByte()
+    header[3] = 'F'.code.toByte()
+    header[4] = (totalDataLen and 0xff).toByte()
+    header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+    header[6] = ((totalDataLen shr 16) and 0xff).toByte()
+    header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+    header[8] = 'W'.code.toByte()
+    header[9] = 'A'.code.toByte()
+    header[10] = 'V'.code.toByte()
+    header[11] = 'E'.code.toByte()
+    header[12] = 'f'.code.toByte()
+    header[13] = 'm'.code.toByte()
+    header[14] = 't'.code.toByte()
+    header[15] = ' '.code.toByte()
+    header[16] = 16
+    header[17] = 0
+    header[18] = 0
+    header[19] = 0
+    header[20] = 1 // PCM
+    header[21] = 0
+    header[22] = channels.toByte()
+    header[23] = 0
+    header[24] = (sampleRate and 0xff).toByte()
+    header[25] = ((sampleRate shr 8) and 0xff).toByte()
+    header[26] = ((sampleRate shr 16) and 0xff).toByte()
+    header[27] = ((sampleRate shr 24) and 0xff).toByte()
+    header[28] = (byteRate and 0xff).toByte()
+    header[29] = ((byteRate shr 8) and 0xff).toByte()
+    header[30] = ((byteRate shr 16) and 0xff).toByte()
+    header[31] = ((byteRate shr 24) and 0xff).toByte()
+    header[32] = blockAlign.toByte()
+    header[33] = 0
+    header[34] = bitsPerSample.toByte()
+    header[35] = 0
+    header[36] = 'd'.code.toByte()
+    header[37] = 'a'.code.toByte()
+    header[38] = 't'.code.toByte()
+    header[39] = 'a'.code.toByte()
+    header[40] = (dataSize and 0xff).toByte()
+    header[41] = ((dataSize shr 8) and 0xff).toByte()
+    header[42] = ((dataSize shr 16) and 0xff).toByte()
+    header[43] = ((dataSize shr 24) and 0xff).toByte()
+    val out = ByteArray(44 + dataSize)
+    System.arraycopy(header, 0, out, 0, 44)
+    System.arraycopy(pcmData, 0, out, 44, dataSize)
+    return out
 }
 
 @Composable

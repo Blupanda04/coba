@@ -251,6 +251,45 @@ internal class CloudflareSpaceClient(context: Context) {
         }
     }
 
+    suspend fun transcribeAudio(
+        config: SpaceConfig,
+        audioBase64: String,
+        language: String = "id"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runSafeNetwork("Gagal mengubah suara menjadi teks", retryOnce = true) {
+            require(config.isConfigured) { "Layanan ruang grup belum siap" }
+            val endpoint = "${config.normalizedBaseUrl}/api/transcribe"
+            val conn = openConnection(endpoint, "POST", config.token).apply {
+                connectTimeout = 12_000
+                readTimeout = 35_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            try {
+                val payload = JSONObject().apply {
+                    put("audio", audioBase64)
+                    put("language", language)
+                }
+                conn.outputStream.use { out ->
+                    out.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+                val code = conn.responseCode
+                val body = readBody(conn, code)
+                if (code !in 200..299) {
+                    val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                    error(err?.takeIf { it.isNotBlank() } ?: "Transkrip gagal (HTTP $code)")
+                }
+                val json = JSONObject(body)
+                if (!json.optBoolean("ok", false)) {
+                    error(json.optString("error", "Gagal mengubah suara menjadi teks"))
+                }
+                json.optString("text", "").trim()
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     private suspend fun <T> runSafeNetwork(
         fallbackMessage: String,
         retryOnce: Boolean = false,
