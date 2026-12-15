@@ -1,9 +1,20 @@
 package com.museai.container.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,15 +52,20 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,9 +111,11 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.museai.container.GroupRoom
+import com.museai.container.PendingGroupAttachment
 import com.museai.container.RoomMember
 import com.museai.container.SpaceConfig
 import com.museai.container.SpaceMessage
+import com.museai.container.formatAttachmentSize
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -110,10 +129,161 @@ internal fun GroupRoomPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var localError by remember { mutableStateOf<String?>(null) }
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
+
+    var isListeningVoice by remember { mutableStateOf(false) }
+    var voicePartialText by remember { mutableStateOf("") }
+    var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    val attachFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val warning = room.addAttachments(context, uris)
+            if (warning != null) {
+                localError = warning
+            } else {
+                localError = null
+            }
+        }
+    }
+
+    val voiceActivityFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isListeningVoice = false
+        voicePartialText = ""
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                room.appendDictatedText(spoken)
+                localError = null
+            }
+        }
+    }
+
+    fun stopVoiceRecording(commitPartial: Boolean) {
+        val partial = voicePartialText.trim()
+        runCatching { activeRecognizer?.stopListening() }
+        runCatching { activeRecognizer?.destroy() }
+        activeRecognizer = null
+        isListeningVoice = false
+        voicePartialText = ""
+        if (commitPartial && partial.isNotEmpty()) {
+            room.appendDictatedText(partial)
+        }
+    }
+
+    fun startVoiceRecording() {
+        localError = null
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara untuk mengirim pesan ke Grup Muse...")
+        }
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            runCatching { activeRecognizer?.destroy() }
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isListeningVoice = true
+                    voicePartialText = ""
+                }
+
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+
+                override fun onError(error: Int) {
+                    val partial = voicePartialText.trim()
+                    isListeningVoice = false
+                    voicePartialText = ""
+                    runCatching { recognizer.destroy() }
+                    if (activeRecognizer === recognizer) activeRecognizer = null
+                    if (partial.isNotEmpty()) {
+                        room.appendDictatedText(partial)
+                    } else if (error != SpeechRecognizer.ERROR_CLIENT && error != SpeechRecognizer.ERROR_NO_MATCH) {
+                        localError = "Gagal merekam suara. Coba ulangi."
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    val fallback = voicePartialText.trim()
+                    isListeningVoice = false
+                    voicePartialText = ""
+                    runCatching { recognizer.destroy() }
+                    if (activeRecognizer === recognizer) activeRecognizer = null
+                    val finalText = spoken.ifEmpty { fallback }
+                    if (finalText.isNotEmpty()) {
+                        room.appendDictatedText(finalText)
+                        localError = null
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!partial.isNullOrEmpty()) {
+                        voicePartialText = partial
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            activeRecognizer = recognizer
+            isListeningVoice = true
+            runCatching {
+                recognizer.startListening(intent)
+            }.onFailure {
+                isListeningVoice = false
+                runCatching { recognizer.destroy() }
+                activeRecognizer = null
+                runCatching { voiceActivityFallbackLauncher.launch(intent) }
+                    .onFailure { localError = "Layanan pengenalan suara tidak tersedia di perangkat ini." }
+            }
+        } else {
+            runCatching {
+                isListeningVoice = true
+                voiceActivityFallbackLauncher.launch(intent)
+            }.onFailure {
+                isListeningVoice = false
+                localError = "Layanan pengenalan suara tidak tersedia di perangkat ini."
+            }
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecording()
+        } else {
+            localError = "Izin mikrofon diperlukan untuk merekam suara."
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeRecognizer?.destroy() }
+            activeRecognizer = null
+        }
+    }
 
     LaunchedEffect(room.draft) {
         if (draftFieldValue.text != room.draft) {
@@ -637,6 +807,65 @@ internal fun GroupRoomPage(
                     }
                 }
 
+                // Live voice dictation indicator banner
+                if (isListeningVoice) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MuseColors.StatusDanger.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, MuseColors.StatusDanger.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(MuseColors.StatusDanger)
+                            )
+                            Text(
+                                text = voicePartialText.ifBlank { "Mendengarkan suara... Ketuk Stop untuk selesai" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MuseColors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Batal",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MuseColors.StatusDanger,
+                                modifier = Modifier
+                                    .clickable { stopVoiceRecording(commitPartial = false) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Pending local file attachment chips
+                if (room.pendingAttachments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        room.pendingAttachments.forEach { file ->
+                            PendingAttachmentChip(
+                                attachment = file,
+                                onRemove = { room.removeAttachment(file.id) }
+                            )
+                        }
+                    }
+                }
+
                 val shownError = localError ?: room.errorMessage
                 if (!shownError.isNullOrBlank()) {
                     Text(
@@ -646,10 +875,12 @@ internal fun GroupRoomPage(
                     )
                 }
 
+                val canSendNow = (room.hasMessageBodyText() || room.pendingAttachments.isNotEmpty()) && !isListeningVoice
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         onClick = {
@@ -662,14 +893,34 @@ internal fun GroupRoomPage(
                         enabled = room.members.isNotEmpty(),
                         shape = CircleShape,
                         color = MuseColors.AccentSoft,
-                        modifier = Modifier.size(46.dp)
+                        modifier = Modifier.size(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.AlternateEmail,
                                 contentDescription = "Pilih akun Muse (@)",
                                 tint = MuseColors.Accent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            runCatching { attachFilesLauncher.launch(arrayOf("*/*")) }
+                                .onFailure { localError = "Tidak bisa membuka pemilih file." }
+                        },
+                        enabled = !room.isSending,
+                        shape = CircleShape,
+                        color = if (room.pendingAttachments.isNotEmpty()) MuseColors.Accent else MuseColors.AccentSoft,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = "Lampirkan file",
+                                tint = if (room.pendingAttachments.isNotEmpty()) Color.White else MuseColors.Accent,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -683,7 +934,7 @@ internal fun GroupRoomPage(
                         },
                         placeholder = {
                             Text(
-                                text = "Ketik @ untuk pilih akun, lalu pesan...",
+                                text = "Ketik @akun atau pesan...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MuseColors.TextMuted
                             )
@@ -706,17 +957,40 @@ internal fun GroupRoomPage(
 
                     Surface(
                         onClick = {
-                            if (room.config.isConfigured) {
-                                localError = room.send()
-                                runCatching { composerFocusRequester.requestFocus() }
-                            } else {
-                                room.refreshNow()
+                            when {
+                                isListeningVoice -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    stopVoiceRecording(commitPartial = true)
+                                }
+                                canSendNow -> {
+                                    if (room.config.isConfigured) {
+                                        localError = room.send(context)
+                                        runCatching { composerFocusRequester.requestFocus() }
+                                    } else {
+                                        room.refreshNow()
+                                    }
+                                }
+                                else -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val hasPerm = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasPerm) {
+                                        startVoiceRecording()
+                                    } else {
+                                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
                             }
                         },
-                        enabled = room.draft.isNotBlank() && !room.isSending,
+                        enabled = !room.isSending,
                         shape = CircleShape,
-                        color = if (room.draft.isNotBlank() && !room.isSending) MuseColors.Accent else MuseColors.SurfaceMuted,
-                        modifier = Modifier.size(46.dp)
+                        color = when {
+                            isListeningVoice -> MuseColors.StatusDanger
+                            else -> MuseColors.Accent
+                        },
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (room.isSending) {
@@ -727,14 +1001,71 @@ internal fun GroupRoomPage(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Kirim pesan ke Space",
+                                    imageVector = when {
+                                        isListeningVoice -> Icons.Rounded.Stop
+                                        canSendNow -> Icons.AutoMirrored.Rounded.Send
+                                        else -> Icons.Rounded.Mic
+                                    },
+                                    contentDescription = when {
+                                        isListeningVoice -> "Hentikan rekaman suara"
+                                        canSendNow -> "Kirim pesan ke Space"
+                                        else -> "Rekam suara ke teks"
+                                    },
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentChip(
+    attachment: PendingGroupAttachment,
+    onRemove: () -> Unit
+) {
+    val isImage = attachment.mimeType.startsWith("image/", ignoreCase = true)
+    val sizeText = formatAttachmentSize(attachment.sizeBytes)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MuseColors.SurfaceSoft,
+        border = BorderStroke(1.dp, MuseColors.AccentBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = if (isImage) Icons.Rounded.Image else Icons.Rounded.InsertDriveFile,
+                contentDescription = null,
+                tint = MuseColors.Accent,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = if (sizeText.isNotEmpty()) "${attachment.fileName} ($sizeText)" else attachment.fileName,
+                style = MaterialTheme.typography.labelMedium,
+                color = MuseColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp)
+            )
+            Surface(
+                onClick = onRemove,
+                shape = CircleShape,
+                color = Color.Transparent
+            ) {
+                Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Hapus lampiran",
+                        tint = MuseColors.TextMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
         }

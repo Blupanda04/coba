@@ -21,6 +21,12 @@ import kotlin.coroutines.resume
  * Runs inside the full-size background host with synthetic native touch pokes and
  * visibility keepalive so muse.ai wakes, submits, and streams replies fully in the background.
  */
+internal data class LocalAttachmentPayload(
+    val fileName: String,
+    val mimeType: String,
+    val base64Data: String
+)
+
 internal class SpaceWebViewBridge(
     private val prepareAccountWebView: (MuseAccount) -> WebView?
 ) {
@@ -62,6 +68,7 @@ internal class SpaceWebViewBridge(
         replyTo: SpaceMessage? = null,
         fromSender: String? = null,
         relayDepth: Int = 0,
+        attachments: List<LocalAttachmentPayload> = emptyList(),
         onProgress: (String) -> Unit
     ): Result<String> {
         val account = member.account
@@ -102,11 +109,16 @@ internal class SpaceWebViewBridge(
             latestUserText = latestUserText,
             replyTo = replyTo,
             fromSender = fromSender,
-            relayDepth = relayDepth
+            relayDepth = relayDepth,
+            attachments = attachments
         )
 
-        onProgress("Mengirim ke ${account.label}...")
-        val submitted = submitPrompt(webView, prompt)
+        if (attachments.isNotEmpty()) {
+            onProgress("Melampirkan ${attachments.size} file ke ${account.label}...")
+        } else {
+            onProgress("Mengirim ke ${account.label}...")
+        }
+        val submitted = submitPrompt(webView, prompt, attachments)
         if (!submitted) {
             return Result.failure(
                 IllegalStateException("Gagal mengirim pesan ke kotak chat ${account.label}.")
@@ -182,7 +194,15 @@ internal class SpaceWebViewBridge(
         return ComposerState.TIMEOUT
     }
 
-    private suspend fun submitPrompt(webView: WebView, prompt: String): Boolean {
+    private suspend fun submitPrompt(
+        webView: WebView,
+        prompt: String,
+        attachments: List<LocalAttachmentPayload> = emptyList()
+    ): Boolean {
+        if (attachments.isNotEmpty()) {
+            attachFilesToWebView(webView, attachments)
+        }
+
         // Real native tap on composer first so React/ProseMirror treats it as a trusted user interaction
         val composerRect = evalJson(webView, COMPOSER_RECT_JS)
         if (composerRect != null && composerRect.optBoolean("found", false)) {
@@ -237,6 +257,31 @@ internal class SpaceWebViewBridge(
         delay(320L)
         val finalCheck = evalJson(webView, CHECK_COMPOSER_EMPTY_JS)
         return finalCheck?.optBoolean("isEmpty", false) == true || nativeClicked
+    }
+
+    private suspend fun attachFilesToWebView(
+        webView: WebView,
+        attachments: List<LocalAttachmentPayload>
+    ) {
+        evalJson(webView, "window.__musePendingFiles = []; JSON.stringify({ ok: true });")
+        for (file in attachments) {
+            val nameQ = JSONObject.quote(file.fileName)
+            val mimeQ = JSONObject.quote(file.mimeType.ifBlank { "application/octet-stream" })
+            val b64Q = JSONObject.quote(file.base64Data)
+            evalJson(
+                webView,
+                "(function(){window.__musePendingFiles=window.__musePendingFiles||[];window.__musePendingFiles.push({name:$nameQ,type:$mimeQ,b64:$b64Q});return JSON.stringify({pushed:true});})();"
+            )
+        }
+        val attachResult = evalJson(webView, COMMIT_ATTACH_FILES_JS)
+        Log.d(TAG, "Attach files result: $attachResult")
+        // Give Muse UI time to process/upload attached files before sending
+        delay(900L)
+        for (waitStep in 0 until 10) {
+            val sendReady = evalJson(webView, FIND_SEND_BUTTON_RECT_JS)
+            if (sendReady?.optBoolean("found", false) == true) break
+            delay(450L)
+        }
     }
 
     private suspend fun awaitAssistantReply(
@@ -398,7 +443,8 @@ internal class SpaceWebViewBridge(
         latestUserText: String,
         replyTo: SpaceMessage? = null,
         fromSender: String? = null,
-        relayDepth: Int = 0
+        relayDepth: Int = 0,
+        attachments: List<LocalAttachmentPayload> = emptyList()
     ): String {
         val others = allMembers
             .filter { it.account.id != member.account.id }
@@ -423,6 +469,9 @@ internal class SpaceWebViewBridge(
             if (replyTo != null && senderLabel == null) {
                 val replySnippet = replyTo.text.replace('\n', ' ').trim().take(240)
                 appendLine("Membalas pesan dari ${replyTo.sender}: \"$replySnippet\"")
+            }
+            if (attachments.isNotEmpty()) {
+                appendLine("Lampiran file yang disertakan langsung di chat ini: ${attachments.joinToString(", ") { it.fileName }}.")
             }
             if (senderLabel != null) {
                 appendLine("Pesan estafet dari $senderLabel untuk kamu: $latestUserText")
@@ -648,6 +697,68 @@ internal class SpaceWebViewBridge(
                 }
               }
               return JSON.stringify({ found: false });
+            })();
+        """.trimIndent()
+
+        private val COMMIT_ATTACH_FILES_JS = """
+            (function() {
+              $FIND_COMPOSER_FN
+              try {
+                var items = window.__musePendingFiles || [];
+                window.__musePendingFiles = [];
+                if (!items.length || typeof DataTransfer === 'undefined') {
+                  return JSON.stringify({ attached: false, reason: 'empty_or_unsupported' });
+                }
+                var dt = new DataTransfer();
+                for (var i = 0; i < items.length; i++) {
+                  var it = items[i];
+                  var bin = atob(it.b64 || '');
+                  var bytes = new Uint8Array(bin.length);
+                  for (var b = 0; b < bin.length; b++) bytes[b] = bin.charCodeAt(b);
+                  var fileObj = new File([bytes], it.name || 'lampiran', { type: it.type || 'application/octet-stream' });
+                  dt.items.add(fileObj);
+                }
+                var composer = findComposer();
+                var targetInput = null;
+                if (composer) {
+                  var formScope = composer.closest('form') || (composer.parentElement && composer.parentElement.parentElement);
+                  if (formScope) {
+                    targetInput = formScope.querySelector('input[type="file"]');
+                  }
+                }
+                if (!targetInput) {
+                  var allInputs = document.querySelectorAll('input[type="file"]');
+                  if (allInputs && allInputs.length > 0) {
+                    targetInput = allInputs[allInputs.length - 1];
+                  }
+                }
+                if (targetInput) {
+                  try {
+                    targetInput.files = dt.files;
+                  } catch (e) {
+                    Object.defineProperty(targetInput, 'files', { value: dt.files, configurable: true });
+                  }
+                  targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+                  targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+                  return JSON.stringify({ attached: true, method: 'file_input', count: dt.files.length });
+                }
+                if (composer) {
+                  composer.focus();
+                  try {
+                    var pasteEv = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+                    composer.dispatchEvent(pasteEv);
+                  } catch (pe) {}
+                  try {
+                    var dropEv = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+                    composer.dispatchEvent(dropEv);
+                  } catch (de) {}
+                  return JSON.stringify({ attached: true, method: 'paste_drop', count: dt.files.length });
+                }
+                return JSON.stringify({ attached: false, reason: 'no_target' });
+              } catch (err) {
+                window.__musePendingFiles = [];
+                return JSON.stringify({ attached: false, error: String(err && err.message || err) });
+              }
             })();
         """.trimIndent()
 

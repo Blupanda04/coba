@@ -1,6 +1,10 @@
 package com.museai.container
 
+import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -29,6 +33,14 @@ internal data class RoomMember(
     val hasSavedCookie: Boolean
 )
 
+internal data class PendingGroupAttachment(
+    val id: String,
+    val uri: Uri,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long
+)
+
 internal class GroupRoom(
     private val scope: CoroutineScope,
     private val spaceClient: CloudflareSpaceClient,
@@ -43,6 +55,8 @@ internal class GroupRoom(
         private set
     var draft by mutableStateOf("")
     var selectedIds by mutableStateOf<Set<String>>(emptySet())
+    var pendingAttachments by mutableStateOf<List<PendingGroupAttachment>>(emptyList())
+        private set
     var replyingTo by mutableStateOf<SpaceMessage?>(null)
         private set
 
@@ -240,6 +254,79 @@ internal class GroupRoom(
         return members.filter { it.account.id in selectedIds || it.account.id in mentionedIds }
     }
 
+    fun hasMessageBodyText(): Boolean {
+        var stripped = ROOM_MENTION.replace(draft, " ")
+        members.forEach { member ->
+            if (member.account.label.isNotBlank()) {
+                val labelRe = Regex(
+                    "(?<![\\p{L}\\p{N}_@])@${Regex.escape(member.account.label.trim())}(?![\\p{L}\\p{N}_])",
+                    RegexOption.IGNORE_CASE
+                )
+                stripped = labelRe.replace(stripped, " ")
+            }
+        }
+        return stripped.trim().isNotEmpty()
+    }
+
+    fun addAttachments(context: Context, uris: List<Uri>): String? {
+        if (uris.isEmpty()) return null
+        val current = pendingAttachments.toMutableList()
+        var warning: String? = null
+        val resolver = context.contentResolver
+        for (uri in uris) {
+            if (current.size >= MAX_GROUP_ATTACHMENTS) {
+                warning = "Maksimal $MAX_GROUP_ATTACHMENTS lampiran per pesan."
+                break
+            }
+            if (current.any { it.uri == uri }) continue
+            var name = "lampiran_${System.currentTimeMillis()}"
+            var size = -1L
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) {
+                                cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                            }
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                size = cursor.getLong(sizeIdx)
+                            }
+                        }
+                    }
+            }
+            if (size > MAX_ATTACHMENT_BYTES) {
+                warning = "Ukuran file maksimal 6 MB per lampiran ($name terlalu besar)."
+                continue
+            }
+            val mime = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            current.add(
+                PendingGroupAttachment(
+                    id = "${SystemClock.elapsedRealtimeNanos()}_${current.size}",
+                    uri = uri,
+                    fileName = name,
+                    mimeType = mime,
+                    sizeBytes = size.coerceAtLeast(0L)
+                )
+            )
+        }
+        pendingAttachments = current
+        return warning
+    }
+
+    fun removeAttachment(id: String) {
+        pendingAttachments = pendingAttachments.filterNot { it.id == id }
+    }
+
+    fun appendDictatedText(spoken: String) {
+        val clean = spoken.trim()
+        if (clean.isEmpty()) return
+        val current = draft
+        val sep = if (current.isEmpty() || current.endsWith(" ") || current.endsWith("\n")) "" else " "
+        draft = "$current$sep$clean"
+    }
+
     fun agentPromptFor(member: RoomMember): String =
         spaceClient.buildAgentInstructionPrompt(config, member)
 
@@ -356,12 +443,13 @@ internal class GroupRoom(
         selectedIds = selectedIds - accountId
     }
 
-    fun send(): String? {
+    fun send(context: Context): String? {
         if (!config.isConfigured) return "Atur URL Cloudflare Space terlebih dahulu."
         if (isSending) return "Sedang mengirim pesan..."
 
         val rawInput = draft.trim()
-        if (rawInput.isEmpty()) return "Tulis pesan terlebih dahulu."
+        val attachedItems = pendingAttachments.toList()
+        if (rawInput.isEmpty() && attachedItems.isEmpty()) return "Tulis pesan atau lampirkan file terlebih dahulu."
 
         val explicitRecipients = resolvedSelectedMembers()
         val dispatchTargets = if (explicitRecipients.isNotEmpty()) {
@@ -372,33 +460,67 @@ internal class GroupRoom(
 
         val replyTarget = replyingTo
         val mentionHandles = explicitRecipients.map { it.mention }
+        val effectiveInput = rawInput.ifEmpty {
+            if (attachedItems.size == 1) "Tolong periksa file lampiran ini." else "Tolong periksa ${attachedItems.size} file lampiran ini."
+        }
         val bodyText = buildString {
             val missingPrefix = explicitRecipients
-                .filter { member -> !rawInput.contains("@${member.mention}", ignoreCase = true) }
+                .filter { member -> !effectiveInput.contains("@${member.mention}", ignoreCase = true) }
                 .joinToString(" ") { "@${it.mention}" }
             if (missingPrefix.isNotEmpty()) {
                 append(missingPrefix)
                 append(" ")
             }
-            append(rawInput)
+            append(effectiveInput)
+        }
+        val attachmentBadgeLines = if (attachedItems.isNotEmpty()) {
+            attachedItems.joinToString("\n") { item ->
+                val sizeLabel = formatAttachmentSize(item.sizeBytes)
+                if (sizeLabel.isNotEmpty()) "📎 ${item.fileName} ($sizeLabel)" else "📎 ${item.fileName}"
+            }
+        } else {
+            ""
+        }
+        val displayBody = if (attachmentBadgeLines.isNotEmpty()) {
+            "$bodyText\n$attachmentBadgeLines"
+        } else {
+            bodyText
         }
         val formattedText = if (replyTarget != null) {
             val snippet = replyTarget.text.replace('\n', ' ').trim().take(90)
-            "↩ ${replyTarget.sender}: \"$snippet\"\n$bodyText"
+            "↩ ${replyTarget.sender}: \"$snippet\"\n$displayBody"
         } else {
-            bodyText
+            displayBody
         }
 
         isSending = true
         errorMessage = null
         draft = ""
         selectedIds = emptySet()
+        pendingAttachments = emptyList()
         replyingTo = null
 
         val activeConfig = config
         val currentRoster = members
+        val appContext = context.applicationContext
 
         scope.launch {
+            val localPayloads = if (attachedItems.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    readAttachmentPayloads(appContext, attachedItems)
+                }
+            } else {
+                emptyList()
+            }
+            if (attachedItems.isNotEmpty() && localPayloads.isEmpty()) {
+                isSending = false
+                draft = rawInput
+                pendingAttachments = attachedItems
+                replyingTo = replyTarget
+                errorMessage = "Gagal membaca file lampiran (pastikan ukuran <= 6 MB)."
+                return@launch
+            }
+
             val res = spaceClient.postMessage(
                 config = activeConfig,
                 sender = activeConfig.displayName,
@@ -423,11 +545,13 @@ internal class GroupRoom(
                         replyTo = replyTarget,
                         fromSender = null,
                         relayDepth = 0,
-                        afterMessageId = created.id
+                        afterMessageId = created.id,
+                        attachments = localPayloads
                     )
                 }
             }.onFailure { err ->
                 draft = rawInput
+                pendingAttachments = attachedItems
                 replyingTo = replyTarget
                 errorMessage = err.localizedMessage ?: "Gagal mengirim pesan ke Space"
             }
@@ -463,7 +587,8 @@ internal class GroupRoom(
         replyTo: SpaceMessage?,
         fromSender: String? = null,
         relayDepth: Int = 0,
-        afterMessageId: Long
+        afterMessageId: Long,
+        attachments: List<LocalAttachmentPayload> = emptyList()
     ) {
         val bridge = webBridge ?: return
         val job = scope.launch {
@@ -512,6 +637,7 @@ internal class GroupRoom(
                                         replyTo = replyTo,
                                         fromSender = fromSender,
                                         relayDepth = relayDepth,
+                                        attachments = attachments,
                                         onProgress = { status ->
                                             val labeledStatus = if (!fromSender.isNullOrBlank()) {
                                                 "Estafet: $status"
@@ -614,8 +740,50 @@ internal class GroupRoom(
 }
 
 private const val MAX_AGENT_RELAY_DEPTH = 4
+private const val MAX_GROUP_ATTACHMENTS = 3
+private const val MAX_ATTACHMENT_BYTES = 6L * 1024L * 1024L
 private val ROOM_MENTION = Regex("(?<![\\p{L}\\p{N}_@])@([a-zA-Z0-9_-]+)")
 private val ACTIVE_MENTION_QUERY = Regex("(^|\\s)@([a-zA-Z0-9_-]*)$")
+
+private fun readAttachmentPayloads(
+    context: Context,
+    items: List<PendingGroupAttachment>
+): List<LocalAttachmentPayload> {
+    val resolver = context.contentResolver
+    return items.mapNotNull { item ->
+        runCatching {
+            val bytes = resolver.openInputStream(item.uri)?.use { input ->
+                val buf = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_ATTACHMENT_BYTES) return@use null
+                    buf.write(chunk, 0, read)
+                }
+                buf.toByteArray()
+            } ?: return@mapNotNull null
+            if (bytes.isEmpty()) return@mapNotNull null
+            LocalAttachmentPayload(
+                fileName = item.fileName,
+                mimeType = item.mimeType,
+                base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            )
+        }.getOrNull()
+    }
+}
+
+internal fun formatAttachmentSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = bytes / 1024.0
+    return if (kb >= 1024.0) {
+        String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    } else {
+        "${kb.toInt().coerceAtLeast(1)} KB"
+    }
+}
 
 private fun compactMentionKey(raw: String): String =
     raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
