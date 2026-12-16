@@ -185,6 +185,7 @@ class MuseWebViewManager {
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 useWideViewPort = true
                 loadWithOverviewMode = true
+                javaScriptCanOpenWindowsAutomatically = true
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
@@ -229,6 +230,10 @@ class MuseWebViewManager {
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     progressCallbacks[account.id]?.invoke(newProgress)
+                }
+
+                override fun onCloseWindow(window: WebView?) {
+                    returnToMuseChat(context, account.id, account.targetUrl, showToast = true)
                 }
 
                 override fun onShowFileChooser(
@@ -730,15 +735,41 @@ class MuseWebViewManager {
     private fun saveLastMuseUrl(context: Context, accountId: String, rawUrl: String?) {
         val url = rawUrl?.trim() ?: return
         if (!url.startsWith("https://") || !url.contains("muse.ai", ignoreCase = true)) return
-        val lower = url.lowercase()
-        if (lower.contains("/login") || lower.contains("/signin") || lower.contains("/auth") || lower.contains("/oauth") || lower.contains("/logout")) {
-            return
-        }
+        if (isTransientMuseAuthOrCallbackUrl(url)) return
         context.applicationContext
             .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
             .edit()
             .putString(accountId, url)
             .apply()
+    }
+
+    fun returnToMuseChat(
+        context: Context,
+        accountId: String,
+        fallbackUrl: String = "https://muse.ai/",
+        showToast: Boolean = false
+    ) {
+        val saved = context.applicationContext
+            .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
+            .getString(accountId, null)
+            ?.trim()
+        val targetUrl = if (
+            !saved.isNullOrBlank() &&
+            saved.startsWith("https://") &&
+            saved.contains("muse.ai", ignoreCase = true) &&
+            !isTransientMuseAuthOrCallbackUrl(saved)
+        ) {
+            saved
+        } else {
+            fallbackUrl
+        }
+        mainHandler.post {
+            val webView = cachedWebViews[accountId] ?: return@post
+            if (showToast) {
+                Toast.makeText(context.applicationContext, "Terhubung, kembali ke chat Muse...", Toast.LENGTH_SHORT).show()
+            }
+            webView.loadUrl(targetUrl)
+        }
     }
 
     fun clearSavedUrl(context: Context, accountId: String) {
@@ -762,6 +793,11 @@ class MuseWebViewManager {
         @JavascriptInterface
         fun onUrlChanged(url: String) {
             saveLastMuseUrl(appContext, accountId, url)
+        }
+
+        @JavascriptInterface
+        fun onConnectorComplete(reason: String) {
+            returnToMuseChat(appContext, accountId, showToast = reason == "connected")
         }
 
         @JavascriptInterface
@@ -865,12 +901,31 @@ class MuseWebViewManager {
         private const val MAX_WARM_WEBVIEWS = 6
         private const val PREFS_LAST_URLS = "muse_last_urls"
 
+        private fun isTransientMuseAuthOrCallbackUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return lower.contains("/login") ||
+                lower.contains("/signin") ||
+                lower.contains("/auth") ||
+                lower.contains("/oauth") ||
+                lower.contains("/logout") ||
+                lower.contains("/callback") ||
+                lower.contains("/connected") ||
+                lower.contains("/connector") ||
+                lower.contains("/integration") ||
+                (lower.contains("code=") && lower.contains("state="))
+        }
+
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
             val saved = context.applicationContext
                 .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
                 .getString(account.id, null)
                 ?.trim()
-            return if (!saved.isNullOrBlank() && saved.startsWith("https://") && saved.contains("muse.ai", ignoreCase = true)) {
+            return if (
+                !saved.isNullOrBlank() &&
+                saved.startsWith("https://") &&
+                saved.contains("muse.ai", ignoreCase = true) &&
+                !isTransientMuseAuthOrCallbackUrl(saved)
+            ) {
                 saved
             } else {
                 account.targetUrl
@@ -885,6 +940,24 @@ class MuseWebViewManager {
                 try {
                   Object.defineProperty(document, 'hidden', { configurable: true, get: function() { return false; } });
                   Object.defineProperty(document, 'visibilityState', { configurable: true, get: function() { return 'visible'; } });
+                } catch (e) {}
+              }
+
+              if (!window.__museClosePatched) {
+                window.__museClosePatched = true;
+                try {
+                  var origWinClose = typeof window.close === 'function' ? window.close.bind(window) : null;
+                  window.close = function() {
+                    try {
+                      if (window.MuseContainerBridge && window.MuseContainerBridge.onConnectorComplete) {
+                        window.MuseContainerBridge.onConnectorComplete('close');
+                        return;
+                      }
+                    } catch (e) {}
+                    if (origWinClose) {
+                      try { origWinClose(); } catch (e) {}
+                    }
+                  };
                 } catch (e) {}
               }
 
@@ -1514,10 +1587,44 @@ class MuseWebViewManager {
                   window.Notification.requestPermission = OrigNotif.requestPermission ? OrigNotif.requestPermission.bind(OrigNotif) : undefined;
                 }
 
+                function detectConnectorComplete() {
+                  try {
+                    if (window.__museConnectorReturnScheduled) return;
+                    if (document.querySelector('textarea, [contenteditable="true"]')) return;
+                    var bodyText = String((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim();
+                    if (!bodyText || bodyText.length > 420) return;
+                    var lower = bodyText.toLowerCase();
+                    var isConnectedId = lower.indexOf('terhubung') !== -1 && (
+                      lower.indexOf('aplikasi terhubung') !== -1 ||
+                      lower.indexOf('meminta muse') !== -1 ||
+                      lower.indexOf('tutup jendela') !== -1 ||
+                      lower.indexOf('tutup tab') !== -1
+                    );
+                    var isConnectedEn = lower.indexOf('connected') !== -1 && (
+                      lower.indexOf('connected apps') !== -1 ||
+                      lower.indexOf('ask muse') !== -1 ||
+                      lower.indexOf('close this window') !== -1 ||
+                      lower.indexOf('close this tab') !== -1
+                    );
+                    if (isConnectedId || isConnectedEn) {
+                      window.__museConnectorReturnScheduled = true;
+                      setTimeout(function() {
+                        if (!document.querySelector('textarea, [contenteditable="true"]') &&
+                            window.MuseContainerBridge && window.MuseContainerBridge.onConnectorComplete) {
+                          window.MuseContainerBridge.onConnectorComplete('connected');
+                        }
+                      }, 1800);
+                    }
+                  } catch (e) {}
+                }
+
+                detectConnectorComplete();
+
                 setTimeout(function() {
                   window.__musePageSettled = true;
                   detectIdentity();
                   detectPanelState();
+                  detectConnectorComplete();
                   probeSessionOnce();
                   window.__museResetUnreadBaseline();
                 }, 3200);
@@ -1528,6 +1635,7 @@ class MuseWebViewManager {
                   extTimer = setTimeout(function() {
                     detectIdentity();
                     detectPanelState();
+                    detectConnectorComplete();
                     detectIncomingAssistant();
                     checkBackgroundBodyDelta();
                   }, 600);

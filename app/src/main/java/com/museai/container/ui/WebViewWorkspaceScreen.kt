@@ -356,6 +356,25 @@ fun WebViewWorkspaceScreen(
                     containerColor = MuseColors.SurfaceElevated
                 ) {
                     DropdownMenuItem(
+                        text = { Text("Kembali ke Chat Muse", color = MuseColors.Accent) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = MuseColors.Accent
+                            )
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            currentWebView?.let { wv ->
+                                wv.loadUrl(
+                                    com.museai.container.MuseWebViewManager.resolveInitialUrl(wv.context, activeAccount)
+                                )
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MuseColors.WorkspaceBorder, thickness = 1.dp)
+                    DropdownMenuItem(
                         text = { Text("Chats", color = MuseColors.WorkspaceTextPrimary) },
                         leadingIcon = {
                             Icon(
