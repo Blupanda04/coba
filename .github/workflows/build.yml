@@ -1,16 +1,39 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [vpn-per-akun]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: build-apk
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.jks
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+      # Kunci tanda tangan harus sama tiap build supaya update bisa menimpa
+      - uses: actions/cache@v4
+        with:
+          path: .signing
+          key: muse-signing-v1
+      - run: |
+          mkdir -p .signing
+          [ -f "$DEBUG_KEYSTORE" ] || keytool -genkeypair -keystore "$DEBUG_KEYSTORE" -storepass android \
+            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Muse Multi VPN"
       - run: bash gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: muse-multi-vpn
           path: app/build/outputs/apk/debug/*.apk
+      - run: |
+          cp app/build/outputs/apk/debug/app-debug.apk muse-multi-vpn.apk
+          gh release create "v1.4.7.$GITHUB_RUN_NUMBER" muse-multi-vpn.apk --target "$GITHUB_SHA" \
+            --title "Muse Multi VPN 1.4.7.$GITHUB_RUN_NUMBER" --notes "Build otomatis" --latest
+        env:
+          GH_TOKEN: ${{ github.token }}

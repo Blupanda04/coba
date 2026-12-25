@@ -49,6 +49,7 @@ import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseUsageQuota
 import com.museai.container.ui.MuseVaultTheme
 import com.museai.container.ui.WebViewWorkspaceScreen
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -120,6 +121,10 @@ class MainActivity : ComponentActivity() {
     private var offerVpnFor by mutableStateOf<MuseAccount?>(null)
     private var vpnSwitching = false
     private var vpnInfo by mutableStateOf<String?>(null)
+    private var update by mutableStateOf<AppUpdateInfo?>(null)
+    private var updateStatus by mutableStateOf<String?>(null)
+    private var updateApk: File? = null
+    private var updateDownloading = false
     private var pendingVpnAccountId: String? = null
     private var openAfterVpnImport = false
     private var pendingVpnPermission: CompletableDeferred<Boolean>? = null
@@ -459,6 +464,20 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                    update?.takeIf { activeAccount == null }?.let { info ->
+                        AlertDialog(
+                            onDismissRequest = { update = null },
+                            title = { Text("Update ${info.latestVersion} tersedia") },
+                            text = { Text(updateStatus ?: "Pasang versi baru sekarang?") },
+                            confirmButton = {
+                                TextButton(onClick = { installUpdate() }) { Text("Update") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { update = null }) { Text("Nanti") }
+                            }
+                        )
+                    }
+
                     vpnInfo?.takeIf { activeAccount != null }?.let { info ->
                         AlertDialog(
                             onDismissRequest = { vpnInfo = null },
@@ -474,8 +493,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun checkForUpdate() {
+        if (updateDownloading) return
+        lifecycleScope.launch {
+            val current = GitHubUpdateManager.getInstalledVersionName(this@MainActivity)
+            val result = GitHubUpdateManager.checkForUpdate(current)
+            if (result is UpdateCheckResult.Available && result.info.latestTag != update?.latestTag) {
+                update = result.info
+                updateApk = null
+                updateStatus = null
+            }
+        }
+    }
+
+    private fun installUpdate() {
+        val info = update ?: return
+        updateApk?.takeIf { it.exists() }?.let {
+            GitHubUpdateManager.installApk(this, it)
+            return
+        }
+        if (updateDownloading) return
+        updateDownloading = true
+        lifecycleScope.launch {
+            GitHubUpdateManager.downloadApk(this@MainActivity, info) { updateStatus = "Mengunduh $it%" }
+                .onSuccess {
+                    updateApk = it
+                    updateStatus = "Sudah diunduh"
+                    GitHubUpdateManager.installApk(this@MainActivity, it)
+                }
+                .onFailure { updateStatus = "Gagal mengunduh, coba lagi" }
+            updateDownloading = false
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        checkForUpdate()
         if (!AccountVpn.isUp && activeAccountId?.let { it in vpnAccountIds } == true && !vpnSwitching) {
             returnToHome()
         }
