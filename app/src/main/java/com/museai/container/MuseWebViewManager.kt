@@ -1,10 +1,13 @@
 package com.museai.container
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -18,6 +21,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -230,6 +234,29 @@ class MuseWebViewManager {
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     progressCallbacks[account.id]?.invoke(newProgress)
+                }
+
+                // Teruskan permintaan mikrofon dari muse.ai (untuk fitur telepon)
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    mainHandler.post {
+                        val host = request.origin.host.orEmpty()
+                        val fromMuse = request.origin.scheme == "https" &&
+                            (host == "muse.ai" || host.endsWith(".muse.ai"))
+                        val wantsMic = PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources
+                        val allowed = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (fromMuse && wantsMic && allowed) {
+                            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        } else {
+                            request.deny()
+                            // Minta izin Android dulu, lalu pengguna menekan "Coba lagi"
+                            if (fromMuse && wantsMic) {
+                                (context as? Activity)?.requestPermissions(
+                                    arrayOf(Manifest.permission.RECORD_AUDIO), 41
+                                )
+                            }
+                        }
+                    }
                 }
 
                 override fun onCloseWindow(window: WebView?) {
