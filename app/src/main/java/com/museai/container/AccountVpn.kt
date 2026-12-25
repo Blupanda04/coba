@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.BadConfigException
 import com.wireguard.config.Config
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -51,18 +52,33 @@ object AccountVpn {
         file(context, accountId).writeText(text)
     }
 
+    private val knownKeys = setOf(
+        "privatekey", "address", "dns", "mtu", "listenport",
+        "publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive"
+    )
+
     private fun parse(context: Context, text: String): Config {
-        val lines = text.lines()
-            .filterNot {
-                val key = it.substringBefore('=').trim().lowercase()
-                key == "includedapplications" || key == "excludedapplications"
+        // Buang BOM, komentar, dan baris yang tidak dikenal parser WireGuard
+        val lines = text.removePrefix("\uFEFF").lines()
+            .map { it.substringBefore('#').trim() }
+            .filter {
+                it.startsWith("[") ||
+                    ('=' in it && it.substringBefore('=').trim().lowercase() in knownKeys)
             }
             .toMutableList()
-        val start = lines.indexOfFirst { it.trim().equals("[Interface]", ignoreCase = true) }
-        require(start >= 0) { "Bagian [Interface] tidak ada" }
+        val start = lines.indexOfFirst { it.equals("[Interface]", ignoreCase = true) }
+        require(start >= 0) { "bagian [Interface] tidak ada, ini bukan file .conf WireGuard" }
         lines.add(start + 1, "IncludedApplications = ${context.packageName}")
         return Config.parse(lines.joinToString("\n").byteInputStream())
     }
+
+    /** Sebab gagal tanpa menampilkan isi file (ada private key di dalamnya). */
+    fun reason(error: Throwable): String =
+        if (error is BadConfigException) {
+            "${error.section.name} ${error.location.name}: ${error.reason.name}"
+        } else {
+            error.message ?: error.javaClass.simpleName
+        }
 
     suspend fun up(context: Context, accountId: String): Result<Unit> = withContext(dispatcher) {
         runCatching<Unit> {

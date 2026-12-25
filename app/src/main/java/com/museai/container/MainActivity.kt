@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
                     if (openAfter) accounts.firstOrNull { it.id == targetId }?.let(::openAccount)
                 }
                 .onFailure {
-                    Toast.makeText(this, "File bukan config WireGuard yang valid", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Config gagal: ${AccountVpn.reason(it)}", Toast.LENGTH_LONG).show()
                 }
         }
     }
@@ -717,7 +717,7 @@ class MainActivity : ComponentActivity() {
                     val error = when {
                         !requestVpnPermission() -> "Izin VPN ditolak"
                         else -> AccountVpn.up(this@MainActivity, account.id)
-                            .exceptionOrNull()?.let { "VPN gagal aktif" }
+                            .exceptionOrNull()?.let { "VPN gagal aktif: ${AccountVpn.reason(it)}" }
                     }
                     if (error != null) {
                         Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
