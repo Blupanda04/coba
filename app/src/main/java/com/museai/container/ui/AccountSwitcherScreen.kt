@@ -99,7 +99,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import com.museai.container.AppUpdateInfo
 import com.museai.container.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -145,21 +144,11 @@ fun AccountSwitcherScreen(
     onCloseWarmTab: (MuseAccount) -> Unit,
     onCloseAllWarmTabs: () -> Unit,
     onSyncAccountQuota: (MuseAccount) -> Unit,
-    installedVersion: String = "1.3.3",
-    availableUpdate: AppUpdateInfo? = null,
-    showUpdateDialog: Boolean = false,
-    isCheckingUpdate: Boolean = false,
-    updateStatusMessage: String? = null,
-    isDownloadingUpdate: Boolean = false,
-    downloadProgress: Int = 0,
-    downloadError: String? = null,
-    hasDownloadedApk: Boolean = false,
+    vpnAccountIds: Set<String> = emptySet(),
+    onImportVpn: (MuseAccount) -> Unit = {},
+    onRemoveVpn: (MuseAccount) -> Unit = {},
     cardSoundEnabled: Boolean = true,
     backgroundMonitorEnabled: Boolean = true,
-    onCheckUpdateClick: () -> Unit = {},
-    onOpenUpdateDialog: () -> Unit = {},
-    onDismissUpdateDialog: () -> Unit = {},
-    onStartUpdateDownload: () -> Unit = {},
     onToggleCardSound: (Boolean) -> Unit = {},
     onToggleBackgroundMonitor: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -190,9 +179,6 @@ fun AccountSwitcherScreen(
                         selectedFilter = selectedFilter,
                         telemetry = telemetry,
                         warmAccountIds = warmAccountIds,
-                        availableUpdate = availableUpdate,
-                        onOpenUpdateDialog = onOpenUpdateDialog,
-                        onCheckUpdateClick = onCheckUpdateClick,
                         onFilterSelected = onFilterSelected,
                         onRefreshTelemetry = onRefreshTelemetry,
                         onInspectAccount = { inspectingAccountId = it.id },
@@ -218,16 +204,10 @@ fun AccountSwitcherScreen(
                     HomeTab.GROUP_ROOM -> groupRoomContent()
 
                     HomeTab.SETTINGS -> SettingsPage(
-                        installedVersion = installedVersion,
-                        availableUpdate = availableUpdate,
-                        isCheckingUpdate = isCheckingUpdate,
-                        updateStatusMessage = updateStatusMessage,
                         cardSoundEnabled = cardSoundEnabled,
                         backgroundMonitorEnabled = backgroundMonitorEnabled,
                         warmCount = warmAccountIds.size,
                         profileStorageBytes = telemetry.profileStorageBytes,
-                        onCheckUpdateClick = onCheckUpdateClick,
-                        onOpenUpdateDialog = onOpenUpdateDialog,
                         onToggleCardSound = onToggleCardSound,
                         onToggleBackgroundMonitor = onToggleBackgroundMonitor,
                         onCloseAllWarmTabs = onCloseAllWarmTabs
@@ -239,7 +219,6 @@ fun AccountSwitcherScreen(
             EditorialBottomNavBar(
                 selectedTab = selectedHomeTab,
                 totalUnread = totalUnread,
-                hasUpdateAvailable = availableUpdate != null,
                 onTabSelected = onHomeTabSelected,
                 onAddClick = onAddAccountClick,
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -253,6 +232,9 @@ fun AccountSwitcherScreen(
             isWarmInRam = target.id in warmAccountIds,
             hasSavedCookie = target.id in cookieAccountIds,
             onDismiss = { inspectingAccountId = null },
+            hasVpn = target.id in vpnAccountIds,
+            onImportVpn = { onImportVpn(target) },
+            onRemoveVpn = { onRemoveVpn(target) },
             onEnterAccount = {
                 inspectingAccountId = null
                 onOpenAccount(target)
@@ -327,18 +309,6 @@ fun AccountSwitcherScreen(
         )
     }
 
-    if (showUpdateDialog && availableUpdate != null) {
-        AppUpdateDialog(
-            installedVersion = installedVersion,
-            updateInfo = availableUpdate,
-            isDownloading = isDownloadingUpdate,
-            downloadProgress = downloadProgress,
-            downloadError = downloadError,
-            hasDownloadedApk = hasDownloadedApk,
-            onDismiss = onDismissUpdateDialog,
-            onDownloadOrInstall = onStartUpdateDownload
-        )
-    }
 }
 
 @Composable
@@ -347,9 +317,6 @@ private fun AccountsPage(
     selectedFilter: AccountFilter,
     telemetry: HomeTelemetry,
     warmAccountIds: Set<String>,
-    availableUpdate: AppUpdateInfo?,
-    onOpenUpdateDialog: () -> Unit,
-    onCheckUpdateClick: () -> Unit,
     onFilterSelected: (AccountFilter) -> Unit,
     onRefreshTelemetry: () -> Unit,
     onInspectAccount: (MuseAccount) -> Unit,
@@ -463,41 +430,6 @@ private fun AccountsPage(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val hasUpdate = availableUpdate != null
-                        Surface(
-                            onClick = {
-                                if (hasUpdate) onOpenUpdateDialog() else onCheckUpdateClick()
-                            },
-                            shape = CircleShape,
-                            color = if (hasUpdate) MuseColors.AccentSoft else MuseColors.SurfaceWhite,
-                            border = BorderStroke(
-                                1.dp,
-                                if (hasUpdate) MuseColors.AccentBorder else MuseColors.BorderSubtle
-                            )
-                        ) {
-                            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (hasUpdate) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
-                                    contentDescription = if (hasUpdate) {
-                                        "Update v${availableUpdate?.latestVersion} tersedia"
-                                    } else {
-                                        "Cek pembaruan aplikasi"
-                                    },
-                                    tint = if (hasUpdate) MuseColors.Accent else MuseColors.TextSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                if (hasUpdate) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = (-7).dp, y = 7.dp)
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(MuseColors.StatusDanger)
-                                    )
-                                }
-                            }
-                        }
                         Surface(
                             onClick = onRefreshTelemetry,
                             shape = CircleShape,
@@ -1482,6 +1414,9 @@ private fun AccountTokenPopupDialog(
     isWarmInRam: Boolean,
     hasSavedCookie: Boolean,
     onDismiss: () -> Unit,
+    hasVpn: Boolean,
+    onImportVpn: () -> Unit,
+    onRemoveVpn: () -> Unit,
     onEnterAccount: () -> Unit,
     onEditAvatar: () -> Unit,
     onRename: () -> Unit,
@@ -1632,6 +1567,22 @@ private fun AccountTokenPopupDialog(
                                 )
                             }
                         }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (hasVpn) "VPN: otomatis aktif" else "VPN: belum dipasang",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MuseColors.TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onImportVpn) { Text(if (hasVpn) "Ganti" else "Pasang") }
+                    if (hasVpn) {
+                        TextButton(onClick = onRemoveVpn) { Text("Lepas") }
                     }
                 }
 
@@ -1810,7 +1761,6 @@ internal fun DotMatrixIndicator(
 private fun EditorialBottomNavBar(
     selectedTab: HomeTab,
     totalUnread: Int,
-    hasUpdateAvailable: Boolean,
     onTabSelected: (HomeTab) -> Unit,
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1872,7 +1822,6 @@ private fun EditorialBottomNavBar(
                 icon = Icons.Rounded.Settings,
                 label = "Pengaturan",
                 selected = selectedTab == HomeTab.SETTINGS,
-                badgeCount = if (hasUpdateAvailable) 1 else 0,
                 onClick = { onTabSelected(HomeTab.SETTINGS) }
             )
         }
@@ -2351,158 +2300,6 @@ private fun ConfirmActionDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Batal", color = MuseColors.TextSecondary)
-            }
-        }
-    )
-}
-
-@Composable
-private fun AppUpdateDialog(
-    installedVersion: String,
-    updateInfo: AppUpdateInfo,
-    isDownloading: Boolean,
-    downloadProgress: Int,
-    downloadError: String?,
-    hasDownloadedApk: Boolean,
-    onDismiss: () -> Unit,
-    onDownloadOrInstall: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MuseColors.SurfaceWhite,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MuseColors.AccentSoft,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = MuseColors.Accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Column {
-                    Text(
-                        text = "Update Tersedia",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MuseColors.TextPrimary
-                    )
-                    Text(
-                        text = "v$installedVersion -> v${updateInfo.latestVersion}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MuseColors.AccentText
-                    )
-                }
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = updateInfo.releaseTitle,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MuseColors.TextPrimary
-                )
-
-                if (updateInfo.releaseNotes.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MuseColors.SurfaceSoft,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(148.dp)
-                    ) {
-                        Text(
-                            text = updateInfo.releaseNotes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MuseColors.TextSecondary,
-                            modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(12.dp)
-                        )
-                    }
-                }
-
-                if (updateInfo.apkSizeBytes > 0L) {
-                    Text(
-                        text = "Ukuran file: ${formatBytes(updateInfo.apkSizeBytes)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MuseColors.TextMuted
-                    )
-                }
-
-                if (isDownloading) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Mengunduh APK...",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MuseColors.TextSecondary
-                            )
-                            Text(
-                                text = "$downloadProgress%",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MuseColors.AccentText
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { downloadProgress / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(CircleShape),
-                            color = MuseColors.Accent,
-                            trackColor = MuseColors.SurfaceSoft
-                        )
-                    }
-                }
-
-                if (!downloadError.isNullOrBlank()) {
-                    Text(
-                        text = downloadError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MuseColors.StatusDanger
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDownloadOrInstall,
-                enabled = !isDownloading,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MuseColors.Accent,
-                    contentColor = Color.White
-                )
-            ) {
-                Text(
-                    text = when {
-                        isDownloading -> "Mengunduh..."
-                        hasDownloadedApk -> "Pasang Sekarang"
-                        else -> "Unduh & Pasang"
-                    },
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !isDownloading
-            ) {
-                Text("Nanti", color = MuseColors.TextSecondary)
             }
         }
     )

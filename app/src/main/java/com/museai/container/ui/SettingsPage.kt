@@ -45,28 +45,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.museai.container.AppUpdateInfo
 import com.museai.container.R
 
 @Composable
 fun SettingsPage(
-    installedVersion: String,
-    availableUpdate: AppUpdateInfo?,
-    isCheckingUpdate: Boolean,
-    updateStatusMessage: String?,
     cardSoundEnabled: Boolean,
     backgroundMonitorEnabled: Boolean,
     warmCount: Int,
     profileStorageBytes: Long,
-    onCheckUpdateClick: () -> Unit,
-    onOpenUpdateDialog: () -> Unit,
     onToggleCardSound: (Boolean) -> Unit,
     onToggleBackgroundMonitor: (Boolean) -> Unit,
     onCloseAllWarmTabs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 112.dp),
@@ -86,139 +77,10 @@ fun SettingsPage(
                     color = MuseColors.TextPrimary
                 )
                 Text(
-                    text = "Update aplikasi, preferensi, dan memori",
+                    text = "Preferensi dan memori",
                     style = MaterialTheme.typography.bodySmall,
                     color = MuseColors.TextSecondary
                 )
-            }
-        }
-
-        // Card 1: Versi & Auto-Update GitHub
-        item(key = "update_card", contentType = "update_card") {
-            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
-                EditorialCard(
-                    shape = RoundedCornerShape(24.dp),
-                    containerColor = MuseColors.SurfaceWhite,
-                    borderColor = if (availableUpdate != null) MuseColors.AccentBorder else MuseColors.BorderSubtle
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_muse_mascots),
-                                contentDescription = "Muse Multi",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .width(72.dp)
-                                    .height(36.dp)
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Muse Multi v$installedVersion",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MuseColors.TextPrimary
-                                )
-                                Text(
-                                    text = updateStatusMessage
-                                        ?: "Terhubung ke GitHub peraja/muse-multi",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (availableUpdate != null) MuseColors.AccentText else MuseColors.TextSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                onClick = {
-                                    if (availableUpdate != null) onOpenUpdateDialog() else onCheckUpdateClick()
-                                },
-                                enabled = !isCheckingUpdate,
-                                shape = CircleShape,
-                                color = if (availableUpdate != null) MuseColors.Accent else MuseColors.TextPrimary,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .padding(horizontal = 14.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SystemUpdate,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = when {
-                                            isCheckingUpdate -> "  Mengecek..."
-                                            availableUpdate != null -> "  Update v${availableUpdate.latestVersion}"
-                                            else -> "  Cek Update"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color.White,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                onClick = {
-                                    val url = availableUpdate?.releasePageUrl
-                                        ?: "https://github.com/peraja/muse-multi/releases"
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = MuseColors.SurfaceSoft,
-                                border = BorderStroke(1.dp, MuseColors.BorderSubtle)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .padding(horizontal = 14.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Releases",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MuseColors.TextPrimary
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = "Buka GitHub Releases",
-                                        tint = MuseColors.TextSecondary,
-                                        modifier = Modifier
-                                            .padding(start = 5.dp)
-                                            .size(15.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 

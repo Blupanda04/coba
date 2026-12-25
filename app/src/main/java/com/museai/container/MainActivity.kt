@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -20,6 +21,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
@@ -45,11 +49,11 @@ import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseUsageQuota
 import com.museai.container.ui.MuseVaultTheme
 import com.museai.container.ui.WebViewWorkspaceScreen
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var accountRepository: AccountRepository
@@ -108,20 +112,46 @@ class MainActivity : ComponentActivity() {
     private var webViewRenderEpoch by mutableIntStateOf(0)
     private var sessionStartElapsedMs: Long = 0L
     private var lastHomeBackPressedMs: Long = 0L
-    private var lastUpdateCheckElapsedMs: Long = 0L
     private lateinit var spaceWebViewBridge: SpaceWebViewBridge
 
-    private var installedVersion by mutableStateOf("1.3.3")
-    private var availableUpdate by mutableStateOf<AppUpdateInfo?>(null)
-    private var showUpdateDialog by mutableStateOf(false)
-    private var isCheckingUpdate by mutableStateOf(false)
-    private var updateStatusMessage by mutableStateOf<String?>(null)
-    private var isDownloadingUpdate by mutableStateOf(false)
-    private var downloadProgress by mutableIntStateOf(0)
-    private var downloadError by mutableStateOf<String?>(null)
-    private var downloadedApkFile by mutableStateOf<File?>(null)
     private var cardSoundEnabled by mutableStateOf(true)
     private var backgroundMonitorEnabled by mutableStateOf(true)
+    private var vpnAccountIds by mutableStateOf<Set<String>>(emptySet())
+    private var offerVpnFor by mutableStateOf<MuseAccount?>(null)
+    private var vpnSwitching = false
+    private var pendingVpnAccountId: String? = null
+    private var openAfterVpnImport = false
+    private var pendingVpnPermission: CompletableDeferred<Boolean>? = null
+
+    private val vpnConfigLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val targetId = pendingVpnAccountId ?: return@registerForActivityResult
+        pendingVpnAccountId = null
+        val openAfter = openAfterVpnImport
+        openAfterVpnImport = false
+        if (uri != null) {
+            AccountVpn.import(this, targetId, uri)
+                .onSuccess {
+                    refreshVpnAccounts()
+                    webViewManager.destroyWebView(targetId, clearCache = false)
+                    warmAccountIds = webViewManager.warmAccountIds
+                    groupRoom.invalidate(targetId)
+                    Toast.makeText(this, "VPN terpasang di akun ini", Toast.LENGTH_SHORT).show()
+                    if (openAfter) accounts.firstOrNull { it.id == targetId }?.let(::openAccount)
+                }
+                .onFailure {
+                    Toast.makeText(this, "File bukan config WireGuard yang valid", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    private val vpnPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        pendingVpnPermission?.complete(result.resultCode == Activity.RESULT_OK)
+        pendingVpnPermission = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -150,7 +180,16 @@ class MainActivity : ComponentActivity() {
         )
         accounts = accountRepository.loadAccounts()
         dailyActivity = accountRepository.loadRecentDailyActivity()
-        installedVersion = GitHubUpdateManager.getInstalledVersionName(this)
+        refreshVpnAccounts()
+        AccountVpn.onDown = {
+            runOnUiThread {
+                val id = activeAccountId
+                if (!vpnSwitching && id != null && id in vpnAccountIds) {
+                    returnToHome()
+                    Toast.makeText(this, "VPN terputus, akun ditutup", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         val appPrefs = getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
         cardSoundEnabled = appPrefs.getBoolean("card_sound_enabled", true)
         backgroundMonitorEnabled = appPrefs.getBoolean("bg_monitor_enabled", true)
@@ -158,7 +197,6 @@ class MainActivity : ComponentActivity() {
         MuseNotificationHelper.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
         handleNotificationIntent(intent)
-        checkForAppUpdate(manual = false)
 
         if (!webViewManager.isMultiProfileSupported) {
             Toast.makeText(
@@ -283,23 +321,14 @@ class MainActivity : ComponentActivity() {
                                 openAccount(target)
                             }
                         },
-                        installedVersion = installedVersion,
-                        availableUpdate = availableUpdate,
-                        showUpdateDialog = showUpdateDialog,
-                        isCheckingUpdate = isCheckingUpdate,
-                        updateStatusMessage = updateStatusMessage,
-                        isDownloadingUpdate = isDownloadingUpdate,
-                        downloadProgress = downloadProgress,
-                        downloadError = downloadError,
-                        hasDownloadedApk = downloadedApkFile?.exists() == true,
+                        vpnAccountIds = vpnAccountIds,
+                        onImportVpn = { target -> pickVpnConfig(target, openAfter = false) },
+                        onRemoveVpn = { target ->
+                            AccountVpn.remove(this@MainActivity, target.id)
+                            refreshVpnAccounts()
+                        },
                         cardSoundEnabled = cardSoundEnabled,
                         backgroundMonitorEnabled = backgroundMonitorEnabled,
-                        onCheckUpdateClick = { checkForAppUpdate(manual = true) },
-                        onOpenUpdateDialog = { showUpdateDialog = true },
-                        onDismissUpdateDialog = {
-                            if (!isDownloadingUpdate) showUpdateDialog = false
-                        },
-                        onStartUpdateDownload = { startOrInstallUpdate() },
                         onToggleCardSound = { enabled ->
                             cardSoundEnabled = enabled
                             CardSoundEffects.enabled = enabled
@@ -325,6 +354,26 @@ class MainActivity : ComponentActivity() {
                             onCreateAndOpen = { label, accentId, iconId ->
                                 showAddSheet = false
                                 createAndOpenAccount(label, accentId, iconId)
+                            }
+                        )
+                    }
+
+                    offerVpnFor?.let { target ->
+                        AlertDialog(
+                            onDismissRequest = { offerVpnFor = null },
+                            title = { Text("Pasang VPN untuk ${target.label}?") },
+                            text = { Text("Pilih file config WireGuard (.conf) supaya login akun ini langsung lewat VPN.") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    offerVpnFor = null
+                                    pickVpnConfig(target, openAfter = true)
+                                }) { Text("Pilih file") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    offerVpnFor = null
+                                    openAccount(target)
+                                }) { Text("Tanpa VPN") }
                             }
                         )
                     }
@@ -415,6 +464,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!AccountVpn.isUp && activeAccountId?.let { it in vpnAccountIds } == true && !vpnSwitching) {
+            returnToHome()
+        }
         val currentId = activeAccountId
         webViewManager.resumeAllWarmWebViews()
         if (groupRoom.activeDispatchAccountIds.isNotEmpty()) {
@@ -428,9 +480,6 @@ class MainActivity : ComponentActivity() {
             webViewManager.resumeActiveWebView(currentId)
         } else {
             refreshTelemetry(probeNetwork = false, checkCookies = true)
-            if (SystemClock.elapsedRealtime() - lastUpdateCheckElapsedMs >= 30L * 60L * 1000L) {
-                checkForAppUpdate(manual = false)
-            }
         }
     }
 
@@ -445,7 +494,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshGroupRoom() {
         val cookies = webViewManager.accountsWithCookies(accounts.map { it.id })
         cookieAccountIds = cookies
-        groupRoom.syncAccounts(accounts, cookies)
+        groupRoom.syncAccounts(accounts.filterNot { it.id in vpnAccountIds }, cookies)
     }
 
     private fun warmGroupRoomAgents() {
@@ -473,7 +522,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun prepareAccountWebViewForSpace(account: MuseAccount): android.webkit.WebView {
+    private fun prepareAccountWebViewForSpace(account: MuseAccount): android.webkit.WebView? {
+        // Jangan buka akun di latar kalau jalurnya bakal salah
+        if (account.id in vpnAccountIds || vpnSwitching || AccountVpn.isUp) return null
+
         webViewManager.setAccountEventCallbacks(
             accountId = account.id,
             onIdentityDetected = { name ->
@@ -538,7 +590,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 cookieAccountIds
             }
-            groupRoom.syncAccounts(accounts, detectedCookies)
+            groupRoom.syncAccounts(accounts.filterNot { it.id in vpnAccountIds }, detectedCookies)
             if (checkCookies) {
                 dailyActivity = accountRepository.loadRecentDailyActivity()
             }
@@ -614,6 +666,11 @@ class MainActivity : ComponentActivity() {
         }
         // Keep warm WebViews running while inside the app so incoming messages trigger in-app badges
         activeAccountId = null
+        if (leavingId != null && leavingId in vpnAccountIds) {
+            webViewManager.destroyAll()
+            warmAccountIds = webViewManager.warmAccountIds
+            AccountVpn.downAsync(this)
+        }
         refreshTelemetry(probeNetwork = true, checkCookies = true)
     }
 
@@ -638,6 +695,61 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAccount(account: MuseAccount) {
+        if (vpnSwitching || activeAccountId == account.id) return
+        val needsVpn = account.id in vpnAccountIds
+        if (!needsVpn && !AccountVpn.isUp) {
+            enterAccount(account)
+            return
+        }
+
+        vpnSwitching = true
+        flushActiveSessionDuration()
+        webViewManager.flushAllCookies()
+        activeAccountId = null
+        accounts.forEach { groupRoom.invalidate(it.id) }
+        webViewManager.destroyAll()
+        warmAccountIds = webViewManager.warmAccountIds
+
+        lifecycleScope.launch {
+            try {
+                AccountVpn.down(this@MainActivity)
+                if (needsVpn) {
+                    val error = when {
+                        !requestVpnPermission() -> "Izin VPN ditolak"
+                        else -> AccountVpn.up(this@MainActivity, account.id)
+                            .exceptionOrNull()?.let { "VPN gagal aktif" }
+                    }
+                    if (error != null) {
+                        Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                }
+                enterAccount(account)
+            } finally {
+                vpnSwitching = false
+            }
+        }
+    }
+
+    private suspend fun requestVpnPermission(): Boolean {
+        val intent = VpnService.prepare(this) ?: return true
+        val result = CompletableDeferred<Boolean>()
+        pendingVpnPermission = result
+        vpnPermissionLauncher.launch(intent)
+        return result.await()
+    }
+
+    private fun refreshVpnAccounts() {
+        vpnAccountIds = accounts.map { it.id }.filter { AccountVpn.has(this, it) }.toSet()
+    }
+
+    private fun pickVpnConfig(account: MuseAccount, openAfter: Boolean) {
+        pendingVpnAccountId = account.id
+        openAfterVpnImport = openAfter
+        vpnConfigLauncher.launch("*/*")
+    }
+
+    private fun enterAccount(account: MuseAccount) {
         if (activeAccountId != null && activeAccountId != account.id) {
             flushActiveSessionDuration()
         }
@@ -666,24 +778,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun createAndOpenAccount(label: String, accentId: String, avatarIconId: String) {
-        val nowMs = System.currentTimeMillis()
         val newAccount = MuseAccount(
             id = accountRepository.newProfileId(),
             label = label,
-            status = AccountStatus.ACTIVE,
+            status = AccountStatus.NEW,
             accentId = accentId,
             avatarIconId = avatarIconId,
-            lastOpenedText = accountRepository.formatOpenedTimestamp(),
-            openCount = 1,
-            lastOpenedEpochMs = nowMs
+            lastOpenedText = "Belum dibuka"
         )
         val updated = accounts + newAccount
         accounts = updated
         accountRepository.saveAccounts(updated)
-        accountRepository.recordDailyOpen()
-        dailyActivity = accountRepository.loadRecentDailyActivity()
-        sessionStartElapsedMs = SystemClock.elapsedRealtime()
-        activeAccountId = newAccount.id
+        offerVpnFor = newAccount
     }
 
     private fun renameAccount(account: MuseAccount, newLabel: String) {
@@ -699,6 +805,7 @@ class MainActivity : ComponentActivity() {
         if (activeAccountId == account.id) {
             flushActiveSessionDuration()
             activeAccountId = null
+            AccountVpn.downAsync(this)
         }
         webViewManager.clearSavedUrl(this, account.id)
         webViewManager.resetOrDeleteProfile(account.id)
@@ -762,6 +869,9 @@ class MainActivity : ComponentActivity() {
             activeAccountId = null
         }
         accountRepository.deleteAvatarImage(account.avatarPath)
+        if (account.id in vpnAccountIds) AccountVpn.downAsync(this)
+        AccountVpn.remove(this, account.id)
+        vpnAccountIds = vpnAccountIds - account.id
         webViewManager.clearSavedUrl(this, account.id)
         webViewManager.resetOrDeleteProfile(account.id)
         warmAccountIds = webViewManager.warmAccountIds
@@ -843,73 +953,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkForAppUpdate(manual: Boolean) {
-        if (isCheckingUpdate) return
-        isCheckingUpdate = true
-        lastUpdateCheckElapsedMs = SystemClock.elapsedRealtime()
-        if (manual) {
-            updateStatusMessage = "Memeriksa rilis terbaru di GitHub..."
-        }
-        lifecycleScope.launch {
-            when (val result = GitHubUpdateManager.checkForUpdate(installedVersion)) {
-                is UpdateCheckResult.Available -> {
-                    availableUpdate = result.info
-                    updateStatusMessage = "Update v${result.info.latestVersion} tersedia"
-                    if (manual) {
-                        showUpdateDialog = true
-                    }
-                }
-                is UpdateCheckResult.UpToDate -> {
-                    availableUpdate = null
-                    updateStatusMessage = "Sudah versi terbaru (v${result.currentVersion})"
-                    if (manual) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Muse Multi sudah versi terbaru (v${result.currentVersion})",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-                is UpdateCheckResult.Error -> {
-                    if (manual) {
-                        updateStatusMessage = result.message
-                        Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            isCheckingUpdate = false
-        }
-    }
-
-    private fun startOrInstallUpdate() {
-        val info = availableUpdate ?: return
-        val existingFile = downloadedApkFile
-        if (existingFile != null && existingFile.exists()) {
-            GitHubUpdateManager.installApk(this, existingFile)
-            return
-        }
-        if (isDownloadingUpdate) return
-
-        isDownloadingUpdate = true
-        downloadProgress = 0
-        downloadError = null
-
-        lifecycleScope.launch {
-            val result = GitHubUpdateManager.downloadApk(
-                context = this@MainActivity,
-                info = info,
-                onProgress = { pct -> downloadProgress = pct }
-            )
-            isDownloadingUpdate = false
-            result.onSuccess { apkFile ->
-                downloadedApkFile = apkFile
-                GitHubUpdateManager.installApk(this@MainActivity, apkFile)
-            }.onFailure { err ->
-                downloadError = err.localizedMessage ?: "Gagal mengunduh file APK"
-            }
-        }
-    }
-
     private fun updateAccountField(accountId: String, transform: (MuseAccount) -> MuseAccount) {
         val updated = accounts.map { if (it.id == accountId) transform(it) else it }
         accounts = updated
@@ -921,6 +964,8 @@ class MainActivity : ComponentActivity() {
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         webViewManager.destroyAll()
+        AccountVpn.onDown = null
+        AccountVpn.downAsync(this)
         super.onDestroy()
     }
 }
