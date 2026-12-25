@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
     private var vpnAccountIds by mutableStateOf<Set<String>>(emptySet())
     private var offerVpnFor by mutableStateOf<MuseAccount?>(null)
     private var vpnSwitching = false
+    private var vpnInfo by mutableStateOf<String?>(null)
     private var pendingVpnAccountId: String? = null
     private var openAfterVpnImport = false
     private var pendingVpnPermission: CompletableDeferred<Boolean>? = null
@@ -457,6 +458,17 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+
+                    vpnInfo?.takeIf { activeAccount != null }?.let { info ->
+                        AlertDialog(
+                            onDismissRequest = { vpnInfo = null },
+                            title = { Text("VPN aktif") },
+                            text = { Text(info) },
+                            confirmButton = {
+                                TextButton(onClick = { vpnInfo = null }) { Text("OK") }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -725,9 +737,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 enterAccount(account)
+                if (needsVpn) showVpnLocation(account.id)
             } finally {
                 vpnSwitching = false
             }
+        }
+    }
+
+    private fun showVpnLocation(accountId: String) {
+        vpnInfo = "Mengecek IP..."
+        lifecycleScope.launch {
+            val result = AccountVpn.checkLocation()
+            // Abaikan kalau akunnya sudah ditutup selagi mengecek
+            vpnInfo = if (activeAccountId == accountId) result else null
         }
     }
 

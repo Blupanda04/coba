@@ -6,9 +6,13 @@ import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.BadConfigException
 import com.wireguard.config.Config
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 
 /** VPN WireGuard per akun. Hanya satu terowongan aktif, dan hanya untuk trafik aplikasi ini. */
@@ -86,6 +90,30 @@ object AccountVpn {
             backend(context).setState(tunnel, Tunnel.State.UP, config)
             isUp = true
         }
+    }
+
+    /** Tanya Cloudflare: dari IP dan negara mana trafik aplikasi ini terlihat. */
+    suspend fun checkLocation(): String = withContext(Dispatchers.IO) {
+        repeat(3) {
+            val result = runCatching {
+                val conn = URL("https://www.cloudflare.com/cdn-cgi/trace").openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.useCaches = false
+                try {
+                    val info = conn.inputStream.bufferedReader().readLines()
+                        .associate { it.substringBefore('=') to it.substringAfter('=') }
+                    val country = info.getValue("loc")
+                    val verdict = if (country == "US") "Sudah lewat US." else "BUKAN US."
+                    "IP: ${info.getValue("ip")}\nNegara: $country\n$verdict"
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            result.getOrNull()?.let { return@withContext it }
+            delay(1500)
+        }
+        "IP tidak bisa dicek. VPN menyala tapi server belum merespons, coba server lain."
     }
 
     suspend fun down(context: Context) = withContext(dispatcher) { downNow(context) }
